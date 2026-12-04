@@ -4,6 +4,10 @@ wavelink>=3.5.2,<4
 # Voice receive is currently published as an alpha build by its maintainer.
 discord-ext-voice-recv==0.5.2a179
 imageio-ffmpeg>=0.6.0
+# Free, human-like Nexy voice via Microsoft Edge neural TTS (no API key).
+edge-tts>=6.1.12
+# Free, local, Groq-free speech recognition (Whisper running on the host).
+faster-whisper>=1.0.0
 
 # AI Providers
 google-genai>=1.28.0

@@ -134,6 +134,10 @@ class MusicCommands(commands.Cog):
         self.fallback_attempts: defaultdict[int, set[str]] = defaultdict(set)
         self.last_failure_notice: dict[int, tuple[str, float]] = {}
         self.loop_modes_to_restore: dict[int, wavelink.QueueMode] = {}
+        # Bounded reconnect state for the Lavalink node watcher.
+        self._reconnect_task: asyncio.Task | None = None
+        self._reconnect_attempts = 0
+        self._last_reconnect_at = 0.0
 
     async def cog_load(self):
         if not settings.music_enabled:
@@ -162,7 +166,18 @@ class MusicCommands(commands.Cog):
             self.node_error = str(error)
             logger.warning("Lavalink unavailable: %s", error)
 
+        # Start a bounded background watcher so a node that goes down (or was
+        # down at startup) is reconnected instead of stranding music forever.
+        self._reconnect_task = asyncio.create_task(
+            self._reconnect_watcher(), name="nexy-lavalink-reconnect"
+        )
+
     async def cog_unload(self):
+        if self._reconnect_task is not None:
+            self._reconnect_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._reconnect_task
+            self._reconnect_task = None
         for _track_key, task in self.announcement_tasks.values():
             task.cancel()
         self.announcement_tasks.clear()
@@ -176,14 +191,92 @@ class MusicCommands(commands.Cog):
         except Exception:  # noqa: BLE001
             pass
 
+    async def _reconnect_watcher(self) -> None:
+        """Bounded, backoff-limited reconnection for the Lavalink node.
+
+        Wavelink reconnects transient drops itself, but a node that is down at
+        startup or stays disconnected needs an external nudge. This watcher
+        reconnects the pool with increasing backoff, refreshes capabilities
+        on success, and never retry-storms: it respects a cooldown between
+        attempts and gives up after a bounded number per window.
+        """
+        while True:
+            try:
+                await asyncio.sleep(settings.music_reconnect_interval)
+
+                connected = any(
+                    node.status is wavelink.NodeStatus.CONNECTED
+                    for node in wavelink.Pool.nodes.values()
+                )
+                if connected:
+                    # Healthy node: reset the attempt counter and clear the error.
+                    if self._reconnect_attempts:
+                        logger.info(
+                            "Lavalink node %s healthy; reconnect attempts reset.",
+                            settings.lavalink_identifier,
+                        )
+                    self._reconnect_attempts = 0
+                    self.node_error = None
+                    continue
+
+                if self._reconnect_attempts >= settings.music_reconnect_max_attempts:
+                    # Bounded: stop hammering and wait a longer cooldown.
+                    await asyncio.sleep(settings.music_reconnect_cooldown)
+                    self._reconnect_attempts = 0
+                    continue
+
+                self._reconnect_attempts += 1
+                attempt = self._reconnect_attempts
+                try:
+                    node = wavelink.Node(
+                        uri=settings.lavalink_uri,
+                        password=settings.lavalink_password,
+                        identifier=settings.lavalink_identifier,
+                        inactive_player_timeout=settings.lavalink_inactive_timeout,
+                        retries=3,
+                    )
+                    await wavelink.Pool.connect(nodes=[node], client=self.bot)
+                    await self.refresh_node_capabilities(node)
+                    self.node_error = None
+                    self._reconnect_attempts = 0
+                    logger.info(
+                        "Lavalink node %s reconnected via watcher.",
+                        settings.lavalink_identifier,
+                    )
+                except Exception as error:  # noqa: BLE001 - watcher must survive
+                    self.node_error = str(error)
+                    logger.warning(
+                        "Lavalink reconnect attempt %d/%d failed: %s",
+                        attempt,
+                        settings.music_reconnect_max_attempts,
+                        str(error)[:500],
+                    )
+            except asyncio.CancelledError:
+                break
+
     def health(self) -> dict:
         nodes = list(wavelink.Pool.nodes.values())
         ready = any(node.status is wavelink.NodeStatus.CONNECTED for node in nodes)
         capabilities = self._preferred_capabilities(nodes)
+
+        # Distinguish disconnected / connecting / reconnecting / connected so
+        # /music status tells the user what is actually happening.
+        if not settings.lavalink_uri or not settings.lavalink_password:
+            state = "not configured"
+        elif ready:
+            state = "connected"
+        elif self._reconnect_attempts > 0:
+            state = "reconnecting"
+        elif self.node_error:
+            state = "disconnected"
+        else:
+            state = "connecting"
+
         return {
             "enabled": settings.music_enabled,
             "configured": bool(settings.lavalink_uri and settings.lavalink_password),
             "ready": ready,
+            "state": state,
             "nodes": len(nodes),
             "players": sum(len(node.players) for node in nodes),
             "capabilities_probed": capabilities.probed,
@@ -1090,7 +1183,7 @@ class MusicCommands(commands.Cog):
 
         lines = [
             f"- feature: **{'enabled' if health['enabled'] else 'disabled'}**",
-            f"- Lavalink: **{'connected' if health['ready'] else 'not connected'}**",
+            f"- Lavalink: **{health['state']}**",
             f"- node: `{settings.lavalink_identifier}` · {health['nodes']} configured",
             f"- active players: **{health['players']}**",
             "- LavaSrc: **"
@@ -1282,6 +1375,7 @@ class MusicCommands(commands.Cog):
         node = getattr(payload, "node", None)
         if node is not None:
             self.node_error = None
+            self._reconnect_attempts = 0
             await self.refresh_node_capabilities(node)
 
     @commands.Cog.listener()

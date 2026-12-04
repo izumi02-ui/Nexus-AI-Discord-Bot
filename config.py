@@ -240,14 +240,45 @@ MUSIC_SPOTIFY_FALLBACK = _flag("MUSIC_SPOTIFY_FALLBACK", "true")
 MUSIC_NODE_PROBE_TIMEOUT = max(
     2.0, min(30.0, float(os.getenv("MUSIC_NODE_PROBE_TIMEOUT", "8")))
 )
+# Bounded Lavalink reconnect watcher. The watcher reconnects a node that is
+# down at startup or stays disconnected, with backoff, instead of stranding
+# music forever. MUSIC_RECONNECT_INTERVAL is the base poll period,
+# MUSIC_RECONNECT_MAX_ATTEMPTS bounds attempts per window, and
+# MUSIC_RECONNECT_COOLDOWN is the longer pause once attempts are exhausted.
+MUSIC_RECONNECT_INTERVAL = max(
+    10.0, min(300.0, float(os.getenv("MUSIC_RECONNECT_INTERVAL", "30")))
+)
+MUSIC_RECONNECT_MAX_ATTEMPTS = max(
+    1, min(10, int(os.getenv("MUSIC_RECONNECT_MAX_ATTEMPTS", "3")))
+)
+MUSIC_RECONNECT_COOLDOWN = max(
+    30.0, min(900.0, float(os.getenv("MUSIC_RECONNECT_COOLDOWN", "120")))
+)
 
-# Live voice is turn-based: receive PCM -> Groq Whisper -> Nexus -> Groq
-# Orpheus. Audio is kept in memory only until its turn has been transcribed.
+# Live voice is turn-based: receive PCM -> Whisper STT -> Nexus -> TTS. Audio
+# is kept in memory only until its turn has been transcribed.
+#
+# STT (listening) and TTS (speaking) are configured independently.
 VOICE_CHAT_ENABLED = _flag("VOICE_CHAT_ENABLED", "true")
+# VOICE_STT_PROVIDER selects the speech-recognition engine:
+#   local = faster-whisper running on the host (FREE, no API key) <-- default
+#   groq  = Groq Whisper (needs GROQ_API_KEY)
+VOICE_STT_PROVIDER = os.getenv("VOICE_STT_PROVIDER", "local").strip().casefold()
 VOICE_STT_MODEL = os.getenv("VOICE_STT_MODEL", "whisper-large-v3-turbo").strip()
+# Local Whisper model + hardware for the free STT backend. The model is
+# downloaded once on first use and cached. "small" is a good speed/accuracy
+# balance for a Discord bot; "base" is lighter, "medium" is more accurate.
+VOICE_LOCAL_WHISPER_MODEL = os.getenv("VOICE_LOCAL_WHISPER_MODEL", "small").strip()
+VOICE_LOCAL_WHISPER_DEVICE = os.getenv("VOICE_LOCAL_WHISPER_DEVICE", "cpu").strip()
+VOICE_LOCAL_WHISPER_COMPUTE_TYPE = os.getenv(
+    "VOICE_LOCAL_WHISPER_COMPUTE_TYPE", "int8"
+).strip()
 # GROQ_TTS_* are canonical. The older VOICE_TTS_MODEL and VOICE_TTS_VOICE
 # names remain accepted so existing deployments do not break during rollout.
-VOICE_TTS_PROVIDER = os.getenv("VOICE_TTS_PROVIDER", "groq").strip().casefold()
+# VOICE_TTS_PROVIDER selects the text-to-speech engine:
+#   groq = Groq Orpheus (needs Groq model entitlement)
+#   edge = Microsoft Edge neural TTS (free, no API key, human-like) <-- default
+VOICE_TTS_PROVIDER = os.getenv("VOICE_TTS_PROVIDER", "edge").strip().casefold()
 VOICE_TTS_MODEL = os.getenv(
     "GROQ_TTS_MODEL",
     os.getenv("VOICE_TTS_MODEL", "canopylabs/orpheus-v1-english"),

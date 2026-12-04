@@ -17,10 +17,10 @@ from media.audio_coordinator import audio_coordinator
 from media.common import speakable_text, truncate
 from media.dave_compat import install_voice_receive_dave_patch
 from media.speech import (
-    GroqSpeech,
     SpeechModelAccessError,
     VOICE_CONTEXT,
     ffmpeg_executable,
+    make_speech,
 )
 from media.voice_buffer import (
     DuplicateTranscriptGuard,
@@ -35,6 +35,14 @@ from utils.settings import settings
 
 VOICE_COLOUR = discord.Colour.from_rgb(46, 204, 113)
 DAVE_COMPATIBILITY = install_voice_receive_dave_patch()
+
+# Bounded voice-receive recovery: at most this many restart attempts before
+# the session closes, with linearly increasing backoff between them.
+MAX_RECEIVER_RESTART_ATTEMPTS = 3
+RECOVERY_BACKOFF_SECONDS = 1.5
+# A session that listens healthily for this long resets its recovery counter,
+# so separate blips do not accumulate toward closure.
+RECOVERY_RESET_AFTER_SECONDS = 30.0
 
 
 class VoiceError(RuntimeError):
@@ -54,7 +62,7 @@ class VoiceSession:
         self.bot = cog.bot
         self.voice_client = voice_client
         self.text_channel = text_channel
-        self.speech = GroqSpeech()
+        self.speech = make_speech()
         self.loop = asyncio.get_running_loop()
         self.buffer = UtteranceBuffer(
             silence_seconds=settings.voice_silence_seconds,
@@ -72,7 +80,14 @@ class VoiceSession:
         self.worker_task: asyncio.Task | None = None
         self.restart_task: asyncio.Task | None = None
         self.playback_lock = asyncio.Lock()
+        # Bounded voice-receive recovery: allow several restart attempts with
+        # increasing backoff before giving up. The counter resets after a
+        # healthy listening period so a transient blip does not accumulate
+        # toward closure across unrelated restarts.
         self.receiver_restart_used = False
+        self.receiver_restart_attempts = 0
+        self.receiver_healthy_since: float = 0.0
+        self.recovery_lock = asyncio.Lock()
         self.listening = False
         self.muted = False
         self.speaking = False
@@ -126,36 +141,57 @@ class VoiceSession:
             return
 
         def schedule_recovery() -> None:
-            if self.receiver_restart_used:
-                asyncio.create_task(
-                    self._close_failed_receiver(),
-                    name=f"nexy-listener-close-{self.voice_client.guild.id}",
-                )
+            if self.restart_task is not None and not self.restart_task.done():
+                # A recovery is already in flight; do not stack restarts.
                 return
-
-            if self.restart_task is None or self.restart_task.done():
-                self.receiver_restart_used = True
-                self.restart_task = asyncio.create_task(
-                    self._restart_listener(),
-                    name=f"nexy-listener-restart-{self.voice_client.guild.id}",
-                )
+            self.restart_task = asyncio.create_task(
+                self._restart_listener(),
+                name=f"nexy-listener-restart-{self.voice_client.guild.id}",
+            )
 
         self.loop.call_soon_threadsafe(schedule_recovery)
 
     async def _restart_listener(self) -> None:
-        """Recover the receive worker without taking the whole bot offline."""
-        await asyncio.sleep(1)
+        """Recover the receive worker without taking the whole bot offline.
+
+        Bounded: at most MAX_RECEIVER_RESTART_ATTEMPTS attempts with increasing
+        backoff. A healthy listening period resets the counter so unrelated
+        blips do not accumulate toward session closure.
+        """
+        async with self.recovery_lock:
+            if self.closed or self.muted or not self.voice_client.is_connected():
+                return
+
+            if self.receiver_restart_attempts >= MAX_RECEIVER_RESTART_ATTEMPTS:
+                await self._close_failed_receiver()
+                return
+
+            self.receiver_restart_used = True
+            attempt = self.receiver_restart_attempts + 1
+            self.receiver_restart_attempts = attempt
+            backoff = RECOVERY_BACKOFF_SECONDS * attempt
+
+        await asyncio.sleep(backoff)
         if self.closed or self.muted or not self.voice_client.is_connected():
             return
         try:
             self.start_listening()
-            logger.info("Voice receiver restarted in guild %s.", self.voice_client.guild.id)
-        except Exception as error:  # noqa: BLE001
-            logger.warning("Voice receiver restart failed in guild %s: %s", self.voice_client.guild.id, error)
-            asyncio.create_task(
-                self._close_failed_receiver(),
-                name=f"nexy-listener-close-{self.voice_client.guild.id}",
+            self.receiver_healthy_since = time.monotonic()
+            logger.info(
+                "Voice receiver restarted in guild %s (attempt %d/%d).",
+                self.voice_client.guild.id,
+                attempt,
+                MAX_RECEIVER_RESTART_ATTEMPTS,
             )
+        except Exception as error:  # noqa: BLE001
+            logger.warning(
+                "Voice receiver restart failed in guild %s (attempt %d/%d): %s",
+                self.voice_client.guild.id,
+                attempt,
+                MAX_RECEIVER_RESTART_ATTEMPTS,
+                error,
+            )
+            await self._restart_listener()
 
     async def _close_failed_receiver(self) -> None:
         guild_id = self.voice_client.guild.id
@@ -166,6 +202,17 @@ class VoiceSession:
             "Use `/voice start` to open a fresh session."
         )
         await self.cog.stop_guild(guild_id, disconnect=True)
+
+    def _check_receiver_health(self) -> None:
+        """Reset the recovery counter after a sustained healthy listening period."""
+        if self.receiver_restart_attempts and self.receiver_healthy_since:
+            if time.monotonic() - self.receiver_healthy_since >= RECOVERY_RESET_AFTER_SECONDS:
+                self.receiver_restart_attempts = 0
+                self.receiver_healthy_since = 0.0
+                logger.info(
+                    "Voice receiver healthy in guild %s; recovery counter reset.",
+                    self.voice_client.guild.id,
+                )
 
     def _receive_packet(self, user, data: voice_recv.VoiceData) -> None:
         """Runs in the receiver thread; never perform network or AI work here."""
@@ -191,6 +238,8 @@ class VoiceSession:
 
                 if not self.listening or self.speaking:
                     continue
+
+                self._check_receiver_health()
 
                 for turn in self.buffer.drain_ready():
                     if self.turns.full():
@@ -369,6 +418,8 @@ class VoiceSession:
             return
         self.speech_access_notice_key = key
 
+        provider = (settings.voice_tts_provider or "groq").strip().casefold()
+
         if error.operation == "tts":
             fallback = (
                 "Nexy can still listen and reply in text, but "
@@ -376,15 +427,16 @@ class VoiceSession:
                 else "Nexy can still listen, but "
             )
             await self._notice(
-                f"⚠️ {fallback}Groq denied TTS access to `{error.model}` "
-                f"(`{error.code}`). The Groq organization/project that issued "
-                "`GROQ_API_KEY` must have Orpheus access and its model terms "
-                "accepted. Listening remains active."
+                f"⚠️ {fallback}{provider} denied TTS access to `{error.model}` "
+                f"(`{error.code}`). Check model access/terms for the "
+                "`{}`-configured TTS provider. Listening remains active.".format(
+                    provider
+                )
             )
             return
 
         await self._notice(
-            f"⚠️ Groq denied speech-recognition access to `{error.model}` "
+            f"⚠️ {provider} denied speech-recognition access to `{error.model}` "
             f"(`{error.code}`). Check the organization/project associated with "
             "`GROQ_API_KEY`. The session remains connected and will retry."
         )
@@ -440,20 +492,60 @@ class VoiceCommands(commands.Cog):
             ffmpeg_ready = bool(ffmpeg_executable())
         except Exception as error:  # noqa: BLE001
             ffmpeg_error = str(error)
+
+        stt_provider = (settings.voice_stt_provider or "local").strip().casefold()
+        tts_provider = (settings.voice_tts_provider or "edge").strip().casefold()
+
+        # STT readiness: local Whisper needs the faster-whisper package; Groq
+        # needs a key. Either satisfies listening.
+        stt_ready = False
+        stt_error = None
+        if stt_provider == "groq":
+            stt_ready = bool(settings.groq_api_key)
+            stt_error = None if stt_ready else "GROQ_API_KEY missing for Groq STT"
+        else:
+            try:
+                import faster_whisper  # noqa: PLC0415,F401
+
+                stt_ready = True
+            except Exception as error:  # noqa: BLE001
+                stt_error = str(error)
+
+        # TTS readiness: edge needs the edge-tts package; Groq needs a key.
+        tts_ready = False
+        tts_error = None
+        if tts_provider == "groq":
+            tts_ready = bool(settings.groq_api_key)
+            tts_error = None if tts_ready else "GROQ_API_KEY missing for Groq TTS"
+        else:
+            try:
+                import edge_tts  # noqa: PLC0415,F401
+
+                tts_ready = True
+            except Exception as error:  # noqa: BLE001
+                tts_error = str(error)
+
         ready = (
             settings.voice_chat_enabled
-            and bool(settings.groq_api_key)
+            and stt_ready
+            and tts_ready
             and ffmpeg_ready
             and DAVE_COMPATIBILITY.ready
         )
         return {
             "enabled": settings.voice_chat_enabled,
             "ready": ready,
-            "speech_configured": bool(settings.groq_api_key),
+            "stt_provider": stt_provider,
+            "stt_ready": stt_ready,
+            "tts_provider": tts_provider,
+            "tts_ready": tts_ready,
+            "groq_required": bool(
+                stt_provider == "groq" or tts_provider == "groq"
+            ),
             "ffmpeg_ready": ffmpeg_ready,
             "sessions": len(self.sessions),
             "stt_model": settings.voice_stt_model,
-            "tts_provider": settings.voice_tts_provider,
+            "local_whisper_model": settings.voice_local_whisper_model,
             "tts_model": settings.voice_tts_model,
             "voice": settings.voice_tts_voice,
             "text_fallback": settings.voice_tts_text_fallback,
@@ -462,14 +554,37 @@ class VoiceCommands(commands.Cog):
             "dave_ready": DAVE_COMPATIBILITY.ready,
             "dave_patch": DAVE_COMPATIBILITY.patched,
             "dave_detail": DAVE_COMPATIBILITY.detail,
-            "error": ffmpeg_error,
+            "edge_ready": tts_ready if tts_provider == "edge" else None,
+            "error": ffmpeg_error or stt_error or tts_error,
         }
 
     def ensure_available(self) -> None:
         if not settings.voice_chat_enabled:
             raise VoiceError("Live voice chat is disabled by VOICE_CHAT_ENABLED.")
-        if not settings.groq_api_key:
-            raise VoiceError("GROQ_API_KEY is required for live speech recognition and voice.")
+
+        stt_provider = (settings.voice_stt_provider or "local").strip().casefold()
+        tts_provider = (settings.voice_tts_provider or "edge").strip().casefold()
+
+        if stt_provider == "groq" and not settings.groq_api_key:
+            raise VoiceError("GROQ_API_KEY is required for Groq speech recognition.")
+        if tts_provider == "groq" and not settings.groq_api_key:
+            raise VoiceError("GROQ_API_KEY is required for Groq TTS.")
+        if stt_provider == "local":
+            try:
+                import faster_whisper  # noqa: PLC0415,F401
+            except Exception as error:  # noqa: BLE001
+                raise VoiceError(
+                    "faster-whisper is not installed for local STT. "
+                    "Run: pip install faster-whisper"
+                ) from error
+        if tts_provider == "edge":
+            try:
+                import edge_tts  # noqa: PLC0415,F401
+            except Exception as error:  # noqa: BLE001
+                raise VoiceError(
+                    "edge-tts is not installed for Edge TTS. "
+                    "Run: pip install edge-tts"
+                ) from error
         if not DAVE_COMPATIBILITY.ready:
             raise VoiceError(DAVE_COMPATIBILITY.detail)
         try:
@@ -626,9 +741,8 @@ class VoiceCommands(commands.Cog):
         except SpeechModelAccessError as error:
             await session._notice_speech_access_error(error)
             raise VoiceError(
-                f"Groq denied TTS access to {error.model} ({error.code}). "
-                "Check Orpheus access/terms for the organization or project "
-                "associated with GROQ_API_KEY."
+                f"Speech provider denied TTS access to {error.model} ({error.code}). "
+                "Check model access/terms for the configured TTS provider."
             ) from error
         await session._play(audio)
         await interaction.followup.send("Spoken.", ephemeral=True)
@@ -656,16 +770,32 @@ class VoiceCommands(commands.Cog):
         session = self.sessions.get(interaction.guild_id)
         lines = [
             f"- feature: **{'enabled' if health['enabled'] else 'disabled'}**",
-            f"- speech API: **{'ready' if health['speech_configured'] else 'GROQ_API_KEY missing'}**",
+            f"- listening (STT): `{health['stt_provider']}` "
+            + (
+                f"(`{health['stt_model']}`) **ready**"
+                if health["stt_provider"] == "groq"
+                else f"(`{health['local_whisper_model']}` local) **ready**"
+                if health["stt_ready"]
+                else "**not ready**"
+            ),
+            f"- speaking (TTS): `{health['tts_provider']}` "
+            + (
+                f"**ready**"
+                if health["tts_ready"]
+                else "**not ready**"
+            ),
+            f"- female voice: `{health['voice']}` via `{health['tts_provider']}/{health['tts_model']}`",
             f"- FFmpeg: **{'ready' if health['ffmpeg_ready'] else 'missing'}**",
             f"- Discord DAVE/E2EE: **{'ready' if health['dave_ready'] else 'not ready'}**",
-            f"- female voice: `{health['voice']}` via `{health['tts_provider']}/{health['tts_model']}`",
-            f"- recognition: `{health['stt_model']}`",
             f"- silence/noise gate: RMS `{health['noise_gate']}`",
             f"- this server: **{'listening' if session and session.listening else 'inactive'}**",
             f"- text mirror: **{'on' if health['text_mirror'] else 'off'}**",
             f"- TTS text fallback: **{'on' if health['text_fallback'] else 'off'}**",
         ]
+        if health["groq_required"]:
+            lines.append("- note: **Groq is in use for this voice stack**")
+        else:
+            lines.append("- note: **fully Groq-free voice stack**")
         if session and session.tts_available is False:
             lines.append("- TTS runtime: **access denied; text fallback active**")
         if health["error"]:

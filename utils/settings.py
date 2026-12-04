@@ -88,8 +88,15 @@ from config import (
     MUSIC_START_GRACE_SECONDS,
     MUSIC_SPOTIFY_FALLBACK,
     MUSIC_NODE_PROBE_TIMEOUT,
+    MUSIC_RECONNECT_INTERVAL,
+    MUSIC_RECONNECT_MAX_ATTEMPTS,
+    MUSIC_RECONNECT_COOLDOWN,
     VOICE_CHAT_ENABLED,
+    VOICE_STT_PROVIDER,
     VOICE_STT_MODEL,
+    VOICE_LOCAL_WHISPER_MODEL,
+    VOICE_LOCAL_WHISPER_DEVICE,
+    VOICE_LOCAL_WHISPER_COMPUTE_TYPE,
     VOICE_TTS_PROVIDER,
     VOICE_TTS_MODEL,
     VOICE_TTS_VOICE,
@@ -185,8 +192,15 @@ class Settings:
         self.music_start_grace_seconds = MUSIC_START_GRACE_SECONDS
         self.music_spotify_fallback = MUSIC_SPOTIFY_FALLBACK
         self.music_node_probe_timeout = MUSIC_NODE_PROBE_TIMEOUT
+        self.music_reconnect_interval = MUSIC_RECONNECT_INTERVAL
+        self.music_reconnect_max_attempts = MUSIC_RECONNECT_MAX_ATTEMPTS
+        self.music_reconnect_cooldown = MUSIC_RECONNECT_COOLDOWN
         self.voice_chat_enabled = VOICE_CHAT_ENABLED
+        self.voice_stt_provider = VOICE_STT_PROVIDER
         self.voice_stt_model = VOICE_STT_MODEL
+        self.voice_local_whisper_model = VOICE_LOCAL_WHISPER_MODEL
+        self.voice_local_whisper_device = VOICE_LOCAL_WHISPER_DEVICE
+        self.voice_local_whisper_compute_type = VOICE_LOCAL_WHISPER_COMPUTE_TYPE
         self.voice_tts_provider = VOICE_TTS_PROVIDER
         self.voice_tts_model = VOICE_TTS_MODEL
         self.voice_tts_voice = VOICE_TTS_VOICE
@@ -279,6 +293,8 @@ class Settings:
                 self.lavalink_uri and self.lavalink_password
             ),
             "voice_chat_enabled": self.voice_chat_enabled,
+            "voice_stt_provider": self.voice_stt_provider,
+            "voice_tts_provider": self.voice_tts_provider,
             "voice_speech_configured": bool(self.groq_api_key),
         }
 
