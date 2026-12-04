@@ -29,7 +29,7 @@ from media.voice_buffer import (
 )
 from utils.discord_utils import safe_text
 from utils.logger import logger
-from utils.permissions import is_admin
+from utils.permissions import is_admin, is_creator, is_special
 from utils.settings import settings
 
 
@@ -746,6 +746,157 @@ class VoiceCommands(commands.Cog):
             ) from error
         await session._play(audio)
         await interaction.followup.send("Spoken.", ephemeral=True)
+
+    def _resolve_invite_target(self, guild, target) -> discord.Member | None:
+        """Resolve a user to invite to the voice channel.
+
+        Accepts a Member, a user id, or a user object. Only the creator and
+        special users can be invited, so an arbitrary person cannot be dragged
+        into a call by a random user.
+        """
+        member = None
+
+        if isinstance(target, discord.Member):
+            member = target
+        elif isinstance(target, int):
+            member = guild.get_member(target)
+        elif isinstance(target, discord.abc.User):
+            member = guild.get_member(target.id)
+
+        if member is None:
+            return None
+
+        if not (is_creator(member.id) or is_special(member.id)):
+            return None
+
+        return member
+
+    async def _invite_command(self, interaction: discord.Interaction, target):
+        if interaction.guild is None:
+            raise VoiceError("Use /voice invite inside a server.")
+
+        member = self._resolve_invite_target(interaction.guild, target)
+
+        if member is None:
+            raise VoiceError(
+                "I can only invite the creator or a special user (Ash) to the "
+                "voice channel. Make sure the user is in this server."
+            )
+
+        session = self.sessions.get(interaction.guild_id)
+
+        if session is None or not session.voice_client.is_connected():
+            raise VoiceError(
+                "Start a voice session first with `/voice join`, then invite."
+            )
+
+        voice_channel = session.voice_client.channel
+
+        if member.voice is not None and member.voice.channel == voice_channel:
+            await interaction.response.send_message(
+                f"{member.mention} is already in {voice_channel.mention}.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            await voice_channel.invite_user(
+                member,
+                reason=f"Invited by {settings.nexus_nickname}.",
+            )
+        except discord.HTTPException as error:
+            raise VoiceError(
+                f"Could not invite {member.mention}: the bot may lack the "
+                "Create Invite permission on that voice channel."
+            ) from error
+
+        await interaction.response.send_message(
+            f"🔔 {member.mention} — {settings.nexus_nickname} is inviting you "
+            f"to join {voice_channel.mention}. Click the invite to hop in!",
+            ephemeral=False,
+        )
+
+    @voice.command(
+        name="invite",
+        description="Invite Ash or IZ to the live voice channel.",
+    )
+    @app_commands.describe(
+        user="The creator or special user to invite (e.g. @Ash)."
+    )
+    async def invite(self, interaction: discord.Interaction, user: discord.User):
+        await self._invite_command(interaction, user)
+
+    def find_active_session(self):
+        """Return the first live voice session that is still connected."""
+        for session in self.sessions.values():
+            if session.voice_client.is_connected():
+                return session
+        return None
+
+    def resolve_special_user_id(self, name: str) -> int | None:
+        """Resolve a display name / nickname to a special-user id."""
+        from config import CREATOR_ID, CREATOR_NAMES, SPECIAL_USERS
+
+        candidate = (name or "").strip().strip("@").lower()
+
+        if not candidate:
+            return None
+
+        if candidate in {n.lower() for n in CREATOR_NAMES}:
+            return CREATOR_ID
+
+        for uid, info in SPECIAL_USERS.items():
+            names = [info.get("display_name", "")] + list(
+                info.get("nicknames", []) or []
+            )
+            if candidate in {n.lower() for n in names if n}:
+                return uid
+
+        return None
+
+    async def invite_special_to_vc(self, user_id: int) -> str:
+        """Invite a special user to the active voice channel.
+
+        Finds the live voice session across all guilds the bot is in and sends
+        a real Discord voice-channel invite. Returns a confirmation message,
+        or raises VoiceError if there is no active session or the invite fails.
+        """
+        session = self.find_active_session()
+
+        if session is None:
+            raise VoiceError(
+                "No live voice session is active. Start one with `/voice join` "
+                "in a server first."
+            )
+
+        guild = session.voice_client.guild
+        member = guild.get_member(user_id)
+
+        if member is None:
+            raise VoiceError(
+                "That user is not in the server where Nexy is live."
+            )
+
+        voice_channel = session.voice_client.channel
+
+        if member.voice is not None and member.voice.channel == voice_channel:
+            return f"{member.mention} is already in {voice_channel.mention}."
+
+        try:
+            await voice_channel.invite_user(
+                member,
+                reason=f"Invited by {settings.nexus_nickname}.",
+            )
+        except discord.HTTPException as error:
+            raise VoiceError(
+                f"Could not invite {member.mention}: the bot may lack the "
+                "Create Invite permission on that voice channel."
+            ) from error
+
+        return (
+            f"🔔 {member.mention} — {settings.nexus_nickname} is inviting you "
+            f"to join {voice_channel.mention}. Click the invite to hop in!"
+        )
 
     async def _leave_command(self, interaction: discord.Interaction):
         session = self.sessions.get(interaction.guild_id)

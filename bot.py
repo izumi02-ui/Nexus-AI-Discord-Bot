@@ -301,6 +301,87 @@ async def is_reply_to_nexus(message: discord.Message) -> bool:
 
     return original.author.id == bot.user.id
 
+
+def _looks_like_invite_request(text: str) -> bool:
+    """True when the message is asking to bring someone into a voice channel."""
+    lower = (text or "").lower()
+
+    vc_words = (
+        "voice", "vc", "voice channel", "voice call",
+        "join the call", "join vc", "come to vc", "come to voice",
+        "get on voice", "get on vc", "hopping on", "hop on",
+        "in vc", "in voice", "into vc", "into voice",
+        "call with", "call them", "invite",
+    )
+
+    if not any(word in lower for word in vc_words):
+        return False
+
+    invite_verbs = (
+        "invite", "bring", "tag", "ping", "call", "ask", "tell",
+        "get", "summon", "drag", "have", "make", "want",
+        "join", "come", "on", "in",
+    )
+
+    return any(word in lower for word in invite_verbs)
+
+
+async def maybe_handle_invite_to_vc(message: discord.Message, text: str) -> bool:
+    """Handle a natural request to invite a special user to the VC.
+
+    Returns True when the request was recognized and handled (so the caller
+    can skip the normal AI reply), False otherwise.
+    """
+    if not _looks_like_invite_request(text):
+        return False
+
+    voice_cog = bot.get_cog("VoiceCommands")
+
+    if voice_cog is None:
+        return False
+
+    # Pull candidate names out of the message and try to resolve each to a
+    # special user. We scan the raw text (with bot mention removed) so a
+    # message like "tell Ash to hop on vc" matches "ash".
+    cleaned = (
+        text.replace(f"<@{bot.user.id}>", "")
+        .replace(f"<@!{bot.user.id}>", "")
+    )
+
+    resolved_id = None
+
+    for token in cleaned.replace(",", " ").replace(".", " ").split():
+        candidate = token.strip("@!*`'\"")
+
+        if not candidate or len(candidate) < 2:
+            continue
+
+        resolved_id = voice_cog.resolve_special_user_id(candidate)
+
+        if resolved_id is not None:
+            break
+
+    if resolved_id is None:
+        return False
+
+    try:
+        confirmation = await voice_cog.invite_special_to_vc(resolved_id)
+    except Exception as error:
+        await message.reply(
+            f"⚠️ {error}",
+            mention_author=False,
+        )
+        return True
+
+    await send_ai_response(
+        message.channel,
+        {"raw": confirmation, "response": confirmation},
+        message.author,
+    )
+
+    return True
+
+
 @bot.event
 async def on_message(message: discord.Message):
     # Ignore bots
@@ -340,6 +421,12 @@ async def on_message(message: discord.Message):
                 return
 
             user_message = "What is in this file?"
+
+        # Natural request to invite a special user (Ash / IZ) to the voice
+        # channel. Handled with a real Discord invite before the AI reply so
+        # the user's intent is acted on immediately.
+        if await maybe_handle_invite_to_vc(message, user_message):
+            return
 
         if not cooldown.allow("ask", message.author.id):
             await message.reply(
