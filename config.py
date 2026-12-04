@@ -348,7 +348,9 @@ CITATION_MODE = os.getenv("CITATION_MODE", "auto").lower()
 
 #: For instant/short freshness questions, refuse to answer when nothing was
 #: verified, rather than guessing.
-REFUSE_WHEN_UNVERIFIED = _flag("REFUSE_WHEN_UNVERIFIED", "true")
+# false (default) = Nexy always answers, noting anything unverified as a
+# caveat rather than refusing. true = she refuses when she cannot verify.
+REFUSE_WHEN_UNVERIFIED = _flag("REFUSE_WHEN_UNVERIFIED", "false")
 
 #: Let OpenRouter supply live search evidence for fresh questions. This can
 #: consume OpenRouter credits; set it to false to use only Nexus' keyless tools.
