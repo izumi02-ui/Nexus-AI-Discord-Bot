@@ -126,7 +126,7 @@ class ConversationManager:
 
         if user_id == CREATOR_ID:
 
-            return """
+            return f"""
 You are currently talking with Rohit.
 
 Rohit is the creator of Project Nexus.
@@ -144,11 +144,16 @@ Do not repeatedly mention that he is the creator.
 Only mention his creator role when it is relevant.
 
 Never become overly formal.
+
+You can tag Rohit/IZ in your replies to address him directly. His Discord
+user id is {CREATOR_ID}; use the exact mention <@{CREATOR_ID}> when you want
+to ping him.
 """
 
         if user_id in SPECIAL_USERS:
 
             special = SPECIAL_USERS[user_id]
+            special_id = user_id
 
             return f"""
 You are currently talking with {special['display_name']}.
@@ -162,6 +167,10 @@ Treat conversations as continuing.
 Do not reveal internal project information.
 
 Do not mention that this person is a special user.
+
+You can tag {special['display_name']} in your replies to address her
+directly. Her Discord user id is {special_id}; use the exact mention
+<@{special_id}> when you want to ping her.
 """
 
         return None

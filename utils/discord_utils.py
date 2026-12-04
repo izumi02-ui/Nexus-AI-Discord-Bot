@@ -20,20 +20,57 @@ _PING_RE = re.compile(r"@(?:everyone|here|role)", re.IGNORECASE)
 _ID_MENTION_RE = re.compile(r"<@(?:!|&)?\d{5,20}>")
 
 
-def safe_text(content: str) -> str:
+def safe_text(content: str, *, allow_ids: set[int] | None = None) -> str:
     """
     Neutralise the Discord-side side effects of quoted text.
 
     Mentions are zero-width-escaped rather than deleted: "@everyone" inside a
     quoted headline is part of the answer, and silently removing it would
     corrupt what Nexus is reporting. It just must not notify anyone.
+
+    ``allow_ids`` preserves the ping for those specific user mentions so Nexy
+    can intentionally tag trusted users (e.g. Ash, IZ) when addressing them.
+    Every other mention - and all @everyone/@here/@role - is still neutralised
+    so scraped web content can never make the bot ping an arbitrary person.
     """
     if not content:
         return ""
 
     content = _PING_RE.sub(lambda match: "@\u200b" + match.group(0)[1:], content)
 
-    return _ID_MENTION_RE.sub(lambda match: match.group(0).replace("<", "<\u200b"), content)
+    def _id_sub(match):
+        mention = match.group(0)
+        user_id = _mention_id(mention)
+        if allow_ids and user_id is not None and user_id in allow_ids:
+            return mention
+        return mention.replace("<", "<\u200b")
+
+    return _ID_MENTION_RE.sub(_id_sub, content)
+
+
+def _mention_id(mention: str) -> int | None:
+    """Extract the numeric user id from a <@id> / <@!id> / <@&id> mention."""
+    digits = re.sub(r"[^0-9]", "", mention or "")
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def special_mention_ids() -> set[int]:
+    """User ids Nexy is allowed to intentionally ping: creator + specials.
+
+    Kept here so every output path can ask for the same allowlist without
+    importing the permission layer.
+    """
+    try:
+        from config import CREATOR_ID, SPECIAL_USERS
+
+        ids = {CREATOR_ID}
+        ids.update(SPECIAL_USERS.keys())
+        return {uid for uid in ids if uid}
+    except Exception:  # noqa: BLE001 - never break output on a config hiccup
+        return set()
 
 
 def _fence_opener(chunk: str) -> str:
@@ -72,6 +109,8 @@ def _split_point(content: str) -> int:
 async def send_long_message(
     destination,
     content: str,
+    *,
+    allow_ids: set[int] | None = None,
 ):
     """Send to any object with ``send`` (channel, ctx, followup) or ``send_message``."""
 
@@ -81,7 +120,7 @@ async def send_long_message(
         None,
     )
 
-    content = safe_text(str(content or ""))
+    content = safe_text(str(content or ""), allow_ids=allow_ids)
 
     if not content.strip():
         return

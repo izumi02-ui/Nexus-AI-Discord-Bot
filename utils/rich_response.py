@@ -5,7 +5,7 @@ import re
 
 import discord
 
-from utils.discord_utils import safe_text, send_long_message
+from utils.discord_utils import safe_text, send_long_message, special_mention_ids
 
 NEXUS_COLOUR = discord.Colour.from_rgb(88, 101, 242)
 CODE_COLOUR = discord.Colour.from_rgb(46, 204, 113)
@@ -286,12 +286,12 @@ async def _send(destination, **kwargs):
     return await send(**kwargs)
 
 
-async def _send_plain(destination, content: str) -> None:
+async def _send_plain(destination, content: str, *, allow_ids=None) -> None:
     if (content or "").strip():
-        await send_long_message(destination, safe_text(content.strip()))
+        await send_long_message(destination, safe_text(content.strip(), allow_ids=allow_ids), allow_ids=allow_ids)
 
 
-async def _send_closing(destination, content: str, requester, outcome=None) -> None:
+async def _send_closing(destination, content: str, requester, outcome=None, *, allow_ids=None) -> None:
     closing = (content or "").strip()
     verification = (outcome or {}).get("verification")
     verification_note = None
@@ -304,11 +304,12 @@ async def _send_closing(destination, content: str, requester, outcome=None) -> N
     await _send_plain(
         destination,
         "\n\n".join(parts),
+        allow_ids=allow_ids,
     )
 
 
-async def _send_code(destination, outcome: dict, requester) -> None:
-    raw = safe_text(str(outcome.get("raw") or outcome.get("response") or ""))
+async def _send_code(destination, outcome: dict, requester, *, allow_ids=None) -> None:
+    raw = safe_text(str(outcome.get("raw") or outcome.get("response") or ""), allow_ids=allow_ids)
     blocks = code_blocks(raw)
     matches = list(CODE_BLOCK_RE.finditer(raw))
     intro = raw[:matches[0].start()].strip() if matches else ""
@@ -323,7 +324,7 @@ async def _send_code(destination, outcome: dict, requester) -> None:
 
     closing = "\n\n".join(prose_after_code)
 
-    await _send_plain(destination, intro or "Here is the requested implementation:")
+    await _send_plain(destination, intro or "Here is the requested implementation:", allow_ids=allow_ids)
 
     if not blocks:
         # Code intent was detected, but the provider forgot fences. Keep its
@@ -335,7 +336,7 @@ async def _send_code(destination, outcome: dict, requester) -> None:
         )
         await _send(destination, embed=embed)
         await _send_links_embed(destination, outcome.get("report"))
-        await _send_closing(destination, closing, requester, outcome)
+        await _send_closing(destination, closing, requester, outcome, allow_ids=allow_ids)
         return
 
     for index, (language, code) in enumerate(blocks, start=1):
@@ -365,7 +366,7 @@ async def _send_code(destination, outcome: dict, requester) -> None:
         await _send(destination, embed=embed, file=file)
 
     await _send_links_embed(destination, outcome.get("report"))
-    await _send_closing(destination, closing, requester, outcome)
+    await _send_closing(destination, closing, requester, outcome, allow_ids=allow_ids)
 
 
 async def _send_explanation(
@@ -374,15 +375,16 @@ async def _send_explanation(
     requester,
     *,
     solution: bool = False,
+    allow_ids=None,
 ) -> None:
-    raw = safe_text(str(outcome.get("raw") or outcome.get("response") or ""))
+    raw = safe_text(str(outcome.get("raw") or outcome.get("response") or ""), allow_ids=allow_ids)
     report = outcome.get("report")
     intro, core, closing = _explanation_parts(raw, solution=solution)
     chunks = _chunks(core)
     image = reference_image(report)
     query = outcome.get("query") or (outcome.get("route") or {}).get("query")
 
-    await _send_plain(destination, intro)
+    await _send_plain(destination, intro, allow_ids=allow_ids)
 
     for index, chunk in enumerate(chunks, start=1):
         embed = discord.Embed(
@@ -408,7 +410,7 @@ async def _send_explanation(
         await _send(destination, embed=embed)
 
     await _send_links_embed(destination, report)
-    await _send_closing(destination, closing, requester, outcome)
+    await _send_closing(destination, closing, requester, outcome, allow_ids=allow_ids)
 
 
 async def send_ai_response(destination, outcome: dict, requester) -> str:
@@ -417,18 +419,22 @@ async def send_ai_response(destination, outcome: dict, requester) -> str:
     answer = str(outcome.get("raw") or outcome.get("response") or "")
     kind = presentation_kind(query, answer, outcome.get("route"))
 
+    # Allow Nexy to intentionally ping trusted users (Ash, IZ/creator) when
+    # she addresses them, while every other mention stays neutralised.
+    allow_ids = special_mention_ids()
+
     if kind == "code":
-        await _send_code(destination, outcome, requester)
+        await _send_code(destination, outcome, requester, allow_ids=allow_ids)
     elif kind == "solution":
-        await _send_explanation(destination, outcome, requester, solution=True)
+        await _send_explanation(destination, outcome, requester, solution=True, allow_ids=allow_ids)
     elif kind == "reference":
-        await _send_explanation(destination, outcome, requester)
+        await _send_explanation(destination, outcome, requester, allow_ids=allow_ids)
     else:
         # Use the verified raw answer here. ``response`` contains the legacy
         # plain-text sources/footer; links now have a deterministic embed and
         # the requester identity is rendered from the real Discord user.
-        await _send_plain(destination, answer)
+        await _send_plain(destination, answer, allow_ids=allow_ids)
         await _send_links_embed(destination, outcome.get("report"))
-        await _send_closing(destination, "", requester, outcome)
+        await _send_closing(destination, "", requester, outcome, allow_ids=allow_ids)
 
     return kind

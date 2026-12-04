@@ -128,6 +128,22 @@ def build_runtime_context() -> str:
     except Exception:  # noqa: BLE001
         pass
 
+    try:
+        from utils.discord_utils import special_mention_ids
+
+        mention_ids = sorted(special_mention_ids())
+
+        if mention_ids:
+            mention_lines = []
+            for uid in mention_ids:
+                mention_lines.append(f"<@{uid}>")
+            lines.append(
+                "- Users Nexy may tag directly (use the exact mention, nothing "
+                "else): " + " ".join(mention_lines)
+            )
+    except Exception as error:  # noqa: BLE001 - prompt must build regardless
+        logger.debug("Mention id context unavailable: %s", error)
+
     lines += [
         "",
         "Accuracy requirements:",
