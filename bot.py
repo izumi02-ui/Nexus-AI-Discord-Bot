@@ -262,22 +262,36 @@ async def start_health_server():
 # Messages
 # ============================================
 
-def attachments_of(message: discord.Message) -> list[str]:
+def attachments_of(message: discord.Message) -> list[dict]:
     """
-    URLs for anything the user attached.
+    Structured info for anything the user attached.
 
-    Images go to the model as context it may not be able to view (the engine
-    says so explicitly); pages and files are worth scraping, so they are
-    included either way.
+    Returns a list of dicts with url, filename and content_type so the
+    attachment parser can download and decode images, PDFs and text for the
+    vision-capable model - not just mention them by URL.
     """
-    return [attachment.url for attachment in message.attachments[:3]]
+    return [
+        {
+            "url": attachment.url,
+            "filename": attachment.filename,
+            "content_type": attachment.content_type,
+        }
+        for attachment in message.attachments[:4]
+    ]
 
 
-async def answer_for(message: discord.Message, text: str) -> dict:
+async def answer_for(
+    message: discord.Message,
+    text: str,
+    *,
+    extra_attachments: list[dict] | None = None,
+    extra_context: str | None = None,
+) -> dict:
     return await engine.respond(
         user_id=message.author.id,
         message=text,
-        attachments=attachments_of(message),
+        attachments=attachments_of(message) + (extra_attachments or []),
+        context_note=extra_context,
         include_footer=True,
     )
 
@@ -382,6 +396,126 @@ async def maybe_handle_invite_to_vc(message: discord.Message, text: str) -> bool
     return True
 
 
+def _looks_like_profile_request(text: str) -> bool:
+    """True when the message asks to inspect or look at a user's profile."""
+    lower = (text or "").lower()
+
+    profile_words = (
+        "profile", "profile picture", "profile pic", "avatar",
+        "profile image", "profile photo", "banner",
+        "look at", "inspect", "check the profile", "see the profile",
+        "what's my profile", "whats my profile", "show me the profile",
+    )
+
+    return any(word in lower for word in profile_words)
+
+
+def _profile_target_id(message: discord.Message) -> int | None:
+    """Resolve which user's profile is being inspected.
+
+    Prefers an explicitly mentioned user; otherwise the requester themselves.
+    """
+    for mention in message.mentions:
+        if mention.id != bot.user.id:
+            return mention.id
+
+    return message.author.id
+
+
+async def maybe_handle_profile_inspection(
+    message: discord.Message,
+    text: str,
+) -> bool:
+    """Handle a request to inspect a user's profile / profile picture.
+
+    Fetches the target user's avatar as an inline image and supplies profile
+    metadata so the vision-capable model can actually see and describe the
+    profile picture. Returns True when handled (so the caller skips the
+    normal AI reply), False otherwise.
+    """
+    if not _looks_like_profile_request(text):
+        return False
+
+    target_id = _profile_target_id(message)
+
+    if target_id is None:
+        return False
+
+    # Find the member/user object to pull avatar + profile metadata from.
+    member = None
+    if message.guild is not None:
+        member = message.guild.get_member(target_id)
+
+    user = member if member is not None else message.author
+
+    avatar_url = None
+    try:
+        avatar_url = user.display_avatar.url
+    except Exception:  # noqa: BLE001 - avatar URL may be unavailable
+        avatar_url = None
+
+    # Build profile metadata text.
+    meta_lines = [
+        f"Profile metadata for user {user.id}:",
+        f"- username: {getattr(user, 'name', 'unknown')}",
+    ]
+
+    discriminator = getattr(user, "discriminator", None)
+
+    if discriminator and discriminator != "0":
+        meta_lines.append(f"- discriminator: {discriminator}")
+
+    meta_lines.append(f"- display name: {getattr(user, 'display_name', 'unknown')}")
+
+    joined = getattr(member, "joined_at", None) if member is not None else None
+
+    if joined is not None:
+        meta_lines.append(f"- joined this server: {joined.strftime('%Y-%m-%d')}")
+
+    banner_url = getattr(user, "banner_url", None)
+
+    if banner_url:
+        meta_lines.append(f"- banner url: {banner_url}")
+
+    meta_lines.append(
+        "Describe what you can see in the profile picture and summarize the "
+        "profile details. Be honest about what the image actually shows."
+    )
+
+    profile_context = "\n".join(meta_lines)
+
+    extra_attachments: list[dict] = []
+
+    if avatar_url:
+        extra_attachments.append({
+            "url": avatar_url,
+            "filename": "profile_picture.png",
+            "content_type": "image/png",
+        })
+
+    # No avatar to show: still answer from the metadata alone.
+    if not extra_attachments:
+        profile_context += "\n\n(No profile picture was available to display.)"
+
+    try:
+        outcome = await answer_for(
+            message,
+            text,
+            extra_attachments=extra_attachments,
+            extra_context=profile_context,
+        )
+    except Exception as error:
+        await message.reply(
+            f"⚠️ {error}",
+            mention_author=False,
+        )
+        return True
+
+    await send_ai_response(message.channel, outcome, message.author)
+
+    return True
+
+
 @bot.event
 async def on_message(message: discord.Message):
     # Ignore bots
@@ -426,6 +560,11 @@ async def on_message(message: discord.Message):
         # channel. Handled with a real Discord invite before the AI reply so
         # the user's intent is acted on immediately.
         if await maybe_handle_invite_to_vc(message, user_message):
+            return
+
+        # Natural request to inspect a user's profile / profile picture.
+        # The avatar is fetched and shown to the vision-capable model.
+        if await maybe_handle_profile_inspection(message, user_message):
             return
 
         if not cooldown.allow("ask", message.author.id):

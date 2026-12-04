@@ -36,6 +36,11 @@ from search.query import relevant_to, topic_of
 from utils.logger import logger
 from utils.response_formatter import response_formatter
 from utils.settings import settings
+from utils.attachment_parser import (
+    AttachmentResult,
+    build_user_content,
+    parse_attachments,
+)
 
 #: Sources a repair pass may use when the first pass came back empty.
 REPAIR_TOOLS = (
@@ -82,7 +87,7 @@ class AIEngine:
         message: str,
         *,
         context_note: str | None = None,
-        attachments: list[str] | None = None,
+        attachments: list[dict] | None = None,
     ) -> str:
         """Answer a user. Returns text ready for Discord."""
         outcome = await self.respond(
@@ -101,7 +106,7 @@ class AIEngine:
         *,
         context_note: str | None = None,
         include_footer: bool = True,
-        attachments: list[str] | None = None,
+        attachments: list[dict] | None = None,
         has_attachment: bool | None = None,
     ) -> dict:
         """
@@ -118,13 +123,27 @@ class AIEngine:
 
         logger.info("Processing request from %s", user_id)
 
-        attachments = [url for url in (attachments or []) if url]
+        # Attachments arrive as structured dicts (url/filename/content_type).
+        # Download and decode them so the vision-capable model can actually see
+        # images, read PDFs, and read text documents - not just hear their
+        # filenames mentioned in a text note.
+        attachment_result = AttachmentResult()
+        attachment_dicts = [a for a in (attachments or []) if a]
+
+        if attachment_dicts:
+            if has_attachment is None:
+                has_attachment = True
+
+            try:
+                attachment_result = await parse_attachments(attachment_dicts)
+            except Exception as error:  # noqa: BLE001 - never fail the reply on a bad attachment
+                logger.warning("Attachment parsing failed: %s", error)
 
         if has_attachment is None:
-            has_attachment = bool(attachments)
+            has_attachment = bool(attachment_result.count)
 
-        if attachments:
-            context_note = self._attachment_note(context_note, attachments)
+        if attachment_result.count:
+            context_note = self._attachment_note(context_note, attachment_result)
 
         route = request_router.route(
             message,
@@ -187,11 +206,19 @@ class AIEngine:
             report=report,
             remembered=remembered,
             context_note=context_note,
+            attachment_result=attachment_result,
+        )
+
+        # Vision capability is requested when images were attached so the
+        # provider manager prefers a provider that can actually see them.
+        vision_capability = (
+            "vision" if attachment_result.has_images else None
         )
 
         response = await self.provider.ask(
             user_id=user_id,
             conversation=conversation,
+            capability=vision_capability,
         )
 
         verification = verifier.verify(
@@ -218,6 +245,7 @@ class AIEngine:
                 report=report,
                 remembered=remembered,
                 failed_answer=verification.answer,
+                attachment_result=attachment_result,
             )
 
         if verification.grounded:
@@ -278,33 +306,17 @@ class AIEngine:
     # Evidence
     # ==========================================
 
-    def _attachment_note(self, context_note, attachments: list[str]) -> str:
+    def _attachment_note(self, context_note, result: AttachmentResult) -> str:
         """
-        Tell the model what was attached, and whether it can actually see it.
+        Tell the model what was attached and that the content is inline.
 
-        Being explicit here matters for accuracy: a model that silently ignores
-        an image will still describe its contents confidently if nothing says
-        otherwise.
+        Images are sent as actual image content blocks and documents as extracted
+        text, so the note only needs to describe what is there and direct the
+        model to use it - not warn it that it cannot see the files.
         """
-        vision = provider_manager.provider_supporting("vision") is not None
+        from utils.attachment_parser import build_attachment_context
 
-        lines = [
-            f"The user attached {len(attachments)} file(s): "
-            + ", ".join(attachments[:3])
-        ]
-
-        if vision:
-            lines.append(
-                "You can view these files; use whatever is relevant to the question."
-            )
-        else:
-            lines.append(
-                "If the answer depends on what an image shows, say you cannot see "
-                "it with this provider and ask the user to paste the text instead - "
-                "never guess at the contents."
-            )
-
-        note = "\n".join(lines)
+        note = build_attachment_context(result)
 
         return f"{context_note}\n\n{note}" if context_note else note
 
@@ -379,6 +391,7 @@ class AIEngine:
         report,
         remembered,
         failed_answer,
+        attachment_result=None,
     ):
         """
         One repair pass.
@@ -435,12 +448,19 @@ class AIEngine:
                     freshness=route["freshness"],
                 )
             ),
+            attachment_result=attachment_result,
         )
 
         try:
             response = await provider_manager.ask(
                 user_id=user_id,
                 conversation=conversation,
+                capability=(
+                    "vision"
+                    if attachment_result is not None
+                    and attachment_result.has_images
+                    else None
+                ),
             )
         except Exception as error:  # noqa: BLE001 - keep the first answer
             logger.warning("Repair answer failed, keeping original: %s", error)

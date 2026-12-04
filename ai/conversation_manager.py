@@ -56,6 +56,7 @@ class ConversationManager:
         context_note: str | None = None,
         retry_instruction: str | None = None,
         include_memory: bool = True,
+        attachment_result=None,
     ) -> list:
         """
         Build the complete AI conversation.
@@ -111,7 +112,15 @@ class ConversationManager:
         if include_memory:
             conversation += self._memory(user_id)
 
-        conversation.append(user(message))
+        # When attachments were decoded, the user message may carry inline
+        # images and extracted document text as multimodal content parts
+        # rather than a plain string.
+        if attachment_result is not None:
+            from utils.attachment_parser import build_user_content
+
+            conversation.append(user(build_user_content(message, attachment_result)))
+        else:
+            conversation.append(user(message))
 
         return self._fit(conversation, blocks)
 
@@ -273,13 +282,27 @@ directly. Her Discord user id is {special_id}; use the exact mention
     # Budget
     # ==========================================
 
+    def _content_len(self, content) -> int:
+        """Length of a message's content, whether it is text or a list of parts."""
+        if content is None:
+            return 0
+        if isinstance(content, list):
+            # Multimodal: count text parts; images are base64 and not counted
+            # against the text budget (they are capped separately at parse time).
+            return sum(
+                len(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict)
+            )
+        return len(content or "")
+
     def _fit(self, conversation: list, blocks: list) -> list:
         """
         Enforce the character budget by dropping whole blocks, least important
         first (notes, then user facts, then evidence). The persona and the
         question itself are never dropped.
         """
-        total = sum(len(entry.get("content") or "") for entry in conversation)
+        total = sum(self._content_len(entry.get("content")) for entry in conversation)
 
         if total <= CHAR_BUDGET:
             return conversation
@@ -317,7 +340,7 @@ directly. Her Discord user id is {special_id}; use the exact mention
             while overflow > 0 and len(conversation) > 3:
                 removed = conversation.pop(1)
 
-                overflow -= len(removed.get("content") or "")
+                overflow -= self._content_len(removed.get("content"))
 
         return conversation
 
