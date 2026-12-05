@@ -16,7 +16,6 @@ every subsystem here is optional and reports its own state instead.
 """
 
 import asyncio
-import contextlib
 import importlib
 import math
 import os
@@ -405,8 +404,6 @@ async def maybe_handle_invite_to_vc(message: discord.Message, text: str) -> bool
         )
         return True
 
-    # Small natural pause before sending the invite.
-    await asyncio.sleep(random.uniform(0.3, 0.8))
 
     await send_ai_response(
         message.channel,
@@ -612,8 +609,6 @@ async def maybe_handle_profile_inspection(
         )
         return True
 
-    # Small natural pause before replying.
-    await asyncio.sleep(random.uniform(0.4, 1.2))
 
     await send_ai_response(message.channel, outcome, message.author)
 
@@ -863,8 +858,6 @@ async def maybe_handle_who_request(
         )
         return True
 
-    # Small natural pause before replying.
-    await asyncio.sleep(random.uniform(0.4, 1.2))
 
     await send_ai_response(message.channel, outcome, message.author)
 
@@ -1164,23 +1157,8 @@ async def on_message(message: discord.Message):
             return
 
         try:
-            await _trigger_typing(message.channel)
-
-            typing_task = asyncio.create_task(
-                _keep_typing_alive(message.channel),
-                name="nexy-typing-indicator",
-            )
-
-            try:
+            async with message.channel.typing():
                 outcome = await answer_for(message, user_message)
-            finally:
-                typing_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await typing_task
-
-            # Small natural pause before sending, so the reply doesn't land
-            # instantly like a machine. Feels more human.
-            await asyncio.sleep(random.uniform(0.4, 1.2))
 
             await send_ai_response(
                 message.channel,
@@ -1219,17 +1197,9 @@ async def ai(ctx, *, message):
 
         return
 
-    await _trigger_typing(ctx.channel)
-    typing_task = asyncio.create_task(
-        _keep_typing_alive(ctx.channel),
-        name="nexy-typing-indicator",
-    )
-
     try:
-        outcome = await answer_for(ctx.message, message)
-
-        # Small natural pause so the reply doesn't land instantly.
-        await asyncio.sleep(random.uniform(0.4, 1.2))
+        async with ctx.channel.typing():
+            outcome = await answer_for(ctx.message, message)
 
         await send_ai_response(
             ctx,
@@ -1245,10 +1215,6 @@ async def ai(ctx, *, message):
         await ctx.send(
             f"⚠️ {error}"
         )
-    finally:
-        typing_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await typing_task
 
 
 @bot.command(
@@ -1395,38 +1361,6 @@ async def _force_close_aiohttp_sessions():
 # ============================================
 # Typing indicator that stays alive
 # ============================================
-
-#: Discord's typing indicator expires after ~10 seconds. If the AI takes
-#: longer (search tools, slow providers), the "Nexy is typing..." disappears.
-#: This helper keeps refreshing it in the background.
-TYPING_REFRESH_SECONDS = 5.0
-
-
-async def _trigger_typing(channel):
-    """Trigger typing on any channel type (guild text or DM)."""
-    if isinstance(channel, discord.DMChannel):
-        async with channel.typing():
-            pass
-    else:
-        await channel.trigger_typing()
-
-
-async def _keep_typing_alive(channel):
-    """Keep the typing indicator alive in the background.
-
-    Discord drops the typing indicator after ~10 seconds. This runs as a
-    background task and refreshes it every few seconds until the caller
-    cancels the task. Returns the task so the caller can cancel it.
-    """
-    try:
-        while True:
-            await asyncio.sleep(TYPING_REFRESH_SECONDS)
-            try:
-                await _trigger_typing(channel)
-            except (discord.HTTPException, discord.Forbidden, discord.NotFound):
-                pass
-    except asyncio.CancelledError:
-        pass
 
 
 if __name__ == "__main__":
