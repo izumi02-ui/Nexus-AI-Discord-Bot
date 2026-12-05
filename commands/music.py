@@ -363,6 +363,133 @@ class MusicCommands(commands.Cog):
         if not settings.music_enabled:
             raise MusicError("Music is disabled on this Nexus instance.")
 
+    # ==========================================
+    # Message-based control (natural language)
+    # ==========================================
+
+    def player_for_message(self, message: discord.Message) -> wavelink.Player:
+        """Get the wavelink player for a message context (not an interaction)."""
+        if message.guild is None:
+            raise MusicError("Music only works in a server.")
+
+        player = message.guild.voice_client
+
+        if not isinstance(player, wavelink.Player) or not player.connected:
+            raise MusicError("Nexy is not connected to a music voice channel.")
+
+        # Channel check.
+        state = getattr(message.author, "voice", None)
+
+        if state is None or state.channel is None:
+            raise MusicError("Join a voice channel first.")
+
+        roles = getattr(message.author, "roles", ())
+        is_dj = bool(settings.music_dj_role) and any(
+            role.name.casefold() == settings.music_dj_role.casefold() for role in roles
+        )
+        if player.channel.id != state.channel.id and not (is_admin(message.author) or is_dj):
+            raise MusicError(f"Join {player.channel.mention} to control this player.")
+
+        return player
+
+    async def play_for_message(self, message: discord.Message, query: str) -> str:
+        """Play a track from a natural-language message. Returns a confirmation."""
+        self.ensure_ready()
+        player = self.player_for_message(message)
+
+        async with self.locks[message.guild_id]:
+            found, is_playlist, tracks, spotify = await self.resolve_tracks(player, query)
+
+            if not tracks:
+                raise MusicError(f"Could not find anything for '{query}'.")
+
+            capacity = settings.music_max_queue - player.queue.count
+
+            if player.current is None:
+                capacity += 1
+
+            tracks = tracks[:capacity]
+            self.add_requester(
+                tracks,
+                message.author,
+                origin_query=query.strip(),
+                spotify_kind=spotify.kind if spotify else None,
+            )
+            self.announce_channels[message.guild_id] = message.channel.id
+
+            started = None
+            if player.current is None:
+                started = tracks.pop(0)
+                await self.play_track(
+                    player,
+                    started,
+                    volume=settings.music_default_volume,
+                    populate=player.autoplay is wavelink.AutoPlayMode.enabled,
+                )
+
+            remaining = tracks[: settings.music_max_queue - player.queue.count]
+            player.queue.extend(remaining)
+
+            if started is not None:
+                return f"🎵 Playing **{truncate(started.title, 80)}**. {len(remaining)} more in queue."
+            return f"✅ Added **{truncate(tracks[0].title, 80)}** to the queue."
+
+    async def skip_for_message(self, message: discord.Message) -> str:
+        """Skip the current track from a message."""
+        player = self.player_for_message(message)
+
+        track = player.current
+        if track is None:
+            raise MusicError("Nothing is playing.")
+
+        await player.skip(force=True)
+        return f"Skipped **{truncate(track.title, 80)}**."
+
+    async def pause_for_message(self, message: discord.Message) -> str:
+        """Pause playback from a message."""
+        player = self.player_for_message(message)
+
+        if player.current is None:
+            raise MusicError("Nothing is playing.")
+
+        await player.pause(True)
+        return "Paused."
+
+    async def resume_for_message(self, message: discord.Message) -> str:
+        """Resume playback from a message."""
+        player = self.player_for_message(message)
+
+        if player.current is None:
+            raise MusicError("Nothing is playing.")
+
+        await player.pause(False)
+        return "Resumed."
+
+    async def stop_for_message(self, message: discord.Message) -> str:
+        """Stop playback and disconnect from a message."""
+        player = self.player_for_message(message)
+        self.clear_player(player)
+
+        if player.current is not None:
+            await player.skip(force=True)
+        await player.disconnect()
+        self.release_guild(message.guild_id)
+        return "Stopped and disconnected."
+
+    async def nowplaying_for_message(self, message: discord.Message) -> str:
+        """Return the current track info as text."""
+        player = self.player_for_message(message)
+
+        if player.current is None:
+            return "Nothing is playing right now."
+
+        track = player.current
+        return (
+            f"🎵 **Now Playing:** {truncate(track.title, 80)}\n"
+            f"Link: {markdown_link(track.uri)}\n"
+            f"Queue: {player.queue.count} track(s)"
+        )
+
         connected = any(
             node.status is wavelink.NodeStatus.CONNECTED
             for node in wavelink.Pool.nodes.values()

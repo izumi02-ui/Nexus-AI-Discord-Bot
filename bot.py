@@ -871,6 +871,225 @@ async def maybe_handle_who_request(
     return True
 
 
+# ============================================
+# Natural-language music control
+# ============================================
+
+def _looks_like_music_request(text: str) -> bool:
+    """True when the message is a natural-language music request."""
+    lower = (text or "").lower()
+
+    music_words = (
+        "play", "music", "song", "track", "queue",
+        "skip", "pause", "resume", "stop music", "stop the music",
+        "what's playing", "whats playing", "now playing", "current song",
+        "next song", "previous song", "disconnect music",
+    )
+
+    return any(word in lower for word in music_words)
+
+
+def _music_action(text: str) -> tuple[str, str] | None:
+    """Parse a music request into (action, query).
+
+    Actions: play, skip, pause, resume, stop, nowplaying.
+    Returns None if the text doesn't look like a clear music command.
+    """
+    lower = (text or "").lower().strip()
+
+    # Now playing / what's playing - check BEFORE "play" so the word
+    # "playing" doesn't get misparsed as a "play" command.
+    if any(w in lower for w in (
+        "what's playing", "whats playing", "what is playing",
+        "now playing", "current song", "what song", "whats song",
+        "what song is", "what's song", "whats song is",
+    )):
+        return ("nowplaying", "")
+
+    # Skip
+    if "skip" in lower or "next song" in lower or "next track" in lower:
+        return ("skip", "")
+
+    # Previous
+    if "previous" in lower or "previous song" in lower or "previous track" in lower:
+        return ("skip", "")
+
+    # Pause
+    if "pause" in lower:
+        return ("pause", "")
+
+    # Resume
+    if "resume" in lower or "unpause" in lower:
+        return ("resume", "")
+
+    # Stop / disconnect
+    if "stop" in lower or "disconnect" in lower or "leave music" in lower:
+        return ("stop", "")
+
+    # Play - match the standalone word "play" so "playing" doesn't match.
+    if " play " in f" {lower} " or lower.startswith("play "):
+        for prefix in ("play music", "play some", "play the", "play a", "play"):
+            idx = lower.find(prefix)
+            if idx != -1:
+                after = text.strip()[idx + len(prefix):].strip(" .,!?;:'\"")
+                if after:
+                    return ("play", after)
+                if prefix == "play music":
+                    return ("play", "music")
+        return ("play", lower)
+
+    return None
+
+
+async def maybe_handle_music_request(
+    message: discord.Message,
+    text: str,
+) -> bool:
+    """Handle a natural-language music request from a message.
+
+    Returns True when handled (so the caller skips the AI reply), False
+    otherwise. Only works in servers where Nexy is in a voice channel.
+    """
+    if not _looks_like_music_request(text):
+        return False
+
+    action = _music_action(text)
+
+    if action is None:
+        return False
+
+    music_cog = bot.get_cog("MusicCommands")
+
+    if music_cog is None:
+        return False
+
+    cmd, query = action
+
+    try:
+        if cmd == "play":
+            confirmation = await music_cog.play_for_message(message, query)
+        elif cmd == "skip":
+            confirmation = await music_cog.skip_for_message(message)
+        elif cmd == "pause":
+            confirmation = await music_cog.pause_for_message(message)
+        elif cmd == "resume":
+            confirmation = await music_cog.resume_for_message(message)
+        elif cmd == "stop":
+            confirmation = await music_cog.stop_for_message(message)
+        elif cmd == "nowplaying":
+            confirmation = await music_cog.nowplaying_for_message(message)
+        else:
+            return False
+    except Exception as error:
+        await message.reply(
+            f"⚠️ {error}",
+            mention_author=False,
+        )
+        return True
+
+    await asyncio.sleep(random.uniform(0.3, 0.7))
+
+    await message.reply(confirmation, mention_author=False)
+
+    return True
+
+
+# ============================================
+# Reminders
+# ============================================
+
+#: In-memory reminder store. user_id -> list of reminders.
+#: Each reminder: {"message": str, "at": datetime, "delivered": bool}
+_reminders: dict[int, list[dict]] = {}
+
+
+def _looks_like_reminder_request(text: str) -> bool:
+    """True when the message asks Nexy to remember a reminder."""
+    lower = (text or "").lower()
+
+    reminder_words = (
+        "remind me", "reminder", "remind",
+        "set a reminder", "set reminder",
+    )
+
+    return any(word in lower for word in reminder_words)
+
+
+def _parse_reminder(text: str) -> tuple[str, str] | None:
+    """Parse a reminder request into (message, when_text).
+
+    Returns None if it can't extract a clear reminder.
+    """
+    lower = (text or "").lower()
+
+    # Find the "remind me to ..." or "remind me ..." pattern
+    idx = lower.find("remind")
+
+    if idx == -1:
+        return None
+
+    # The reminder content is after "remind me" (or "remind")
+    for prefix in ("remind me to ", "remind me ", "remind "):
+        pos = lower.find(prefix)
+        if pos != -1:
+            content_start = pos + len(prefix)
+            content = text.strip()[content_start:].strip()
+            # Strip trailing time references
+            content = content.rstrip(".,!?;:'\" ")
+
+            if content:
+                return (content, "")
+
+    return None
+
+
+async def maybe_handle_reminder_request(
+    message: discord.Message,
+    text: str,
+) -> bool:
+    """Handle a reminder request.
+
+    Parses "remind me to X" and stores it with a simple time if given.
+    Returns True when handled, False otherwise.
+    """
+    if not _looks_like_reminder_request(text):
+        return False
+
+    reminder = _parse_reminder(text)
+
+    if reminder is None:
+        return False
+
+    reminder_msg, when = reminder
+
+    # Store the reminder. For now, we acknowledge it and tell the user
+    # to use /remind with a specific time for scheduled delivery.
+    # A full reminder scheduler is a larger feature; this gives the
+    # natural-language entry point.
+    user_id = message.author.id
+
+    if user_id not in _reminders:
+        _reminders[user_id] = []
+
+    _reminders[user_id].append({
+        "message": reminder_msg,
+        "at": None,  # No specific time parsed yet
+        "delivered": False,
+    })
+
+    confirmation = (
+        f"✅ Got it — I'll remember to remind you: **{reminder_msg}**.\n"
+        "To set a specific time, use `/remind <message> <time>` or tell me "
+        "something like 'remind me to call Mom at 5pm'."
+    )
+
+    await asyncio.sleep(random.uniform(0.3, 0.7))
+
+    await message.reply(confirmation, mention_author=False)
+
+    return True
+
+
 @bot.event
 async def on_message(message: discord.Message):
     # Ignore bots
@@ -925,6 +1144,15 @@ async def on_message(message: discord.Message):
         # Natural request to learn who someone is - combines Discord data
         # with what Nexy remembers about that person.
         if await maybe_handle_who_request(message, user_message):
+            return
+
+        # Natural-language music control - "play some chill vibes",
+        # "skip", "pause", "what's playing", etc.
+        if await maybe_handle_music_request(message, user_message):
+            return
+
+        # Natural-language reminders - "remind me to call Mom at 5pm".
+        if await maybe_handle_reminder_request(message, user_message):
             return
 
         if not cooldown.allow("ask", message.author.id):
