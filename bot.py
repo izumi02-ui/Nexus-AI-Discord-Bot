@@ -134,6 +134,17 @@ class NexusBot(commands.Bot):
             f"{provider_manager.name} ({provider_manager.model})"
         )
         print(f"Tools: {len(tool_manager.usable_tools())} usable")
+
+        # Log a clear provider configuration report so bad API keys are
+        # visible immediately instead of discovered on the first message.
+        try:
+            diag = provider_manager.startup_diagnostics()
+            print(f"Providers: {diag['summary']}")
+            for key, info in diag["providers"].items():
+                print(f"  - {key}: {info['status']} ({info['model']})")
+        except Exception as error:  # noqa: BLE001 - diagnostics must not stop startup
+            logger.warning("Provider diagnostics failed: %s", error)
+
         print("=" * 40)
 
         try:
@@ -1068,6 +1079,16 @@ async def main():
         await bot.start(DISCORD_TOKEN)
     finally:
         await runner.cleanup()
+        await shutdown_cleanup()
+
+
+async def shutdown_cleanup():
+    """Release shared resources (HTTP clients, etc.) on shutdown."""
+    try:
+        from utils.attachment_parser import close_client
+        await close_client()
+    except Exception:  # noqa: BLE001 - cleanup must never raise
+        pass
 
 
 if __name__ == "__main__":

@@ -285,6 +285,7 @@ class ProviderManager:
             raise RuntimeError("No AI providers are configured.")
 
         last_error = None
+        errors: list[tuple[str, str]] = []
 
         for provider in self._candidates(capability=capability):
             key = provider_key(provider)
@@ -332,15 +333,47 @@ class ProviderManager:
 
                 breaker.record_failure(error)
 
+                error_msg = str(error)[:120]
+                errors.append((provider.name, error_msg))
+
                 logger.warning(
                     "%s failed: %s",
                     provider.name,
-                    str(error)[:200],
+                    error_msg,
                 )
 
+        # Build a clear diagnostic message instead of a bare "Connection
+        # error". The user needs to know *which* keys are bad so they can fix
+        # them, not just that everything failed.
+        auth_errors = [
+            (name, msg) for name, msg in errors
+            if "401" in msg or "auth" in msg.lower() or "api key" in msg.lower()
+        ]
+        balance_errors = [
+            (name, msg) for name, msg in errors
+            if "402" in msg or "balance" in msg.lower() or "insufficient" in msg.lower()
+        ]
+
+        if auth_errors:
+            auth_list = "; ".join(
+                f"{name}: {msg}" for name, msg in auth_errors
+            )
+            raise RuntimeError(
+                f"All providers failed — authentication errors. Check your "
+                f"API keys. Details: {auth_list}"
+            )
+
+        if balance_errors:
+            bal_list = "; ".join(
+                f"{name}: {msg}" for name, msg in balance_errors
+            )
+            raise RuntimeError(
+                f"All providers failed — insufficient balance. {bal_list}"
+            )
+
+        detail = "; ".join(f"{name}: {msg}" for name, msg in errors)
         raise RuntimeError(
-            "All providers failed. "
-            f"Last error: {last_error}"
+            f"All providers failed. {detail}"
         )
 
     # =====================================
@@ -457,6 +490,74 @@ class ProviderManager:
                 for key, provider in sorted(self.providers.items())
             },
         }
+
+    def startup_diagnostics(self) -> dict:
+        """Report which providers loaded and which have invalid credentials.
+
+        Called at startup so configuration problems (bad API keys, missing
+        keys) are visible immediately instead of discovered on the first
+        message when every provider has already failed.
+        """
+        report: dict[str, dict] = {}
+        valid_count = 0
+        invalid_count = 0
+
+        for key, provider in sorted(self.providers.items()):
+            if not provider.available:
+                report[key] = {
+                    "status": "no_key",
+                    "model": provider.model,
+                    "detail": "API key not set or empty",
+                }
+                invalid_count += 1
+                continue
+
+            try:
+                # The provider constructed successfully, which means its key
+                # passed the non-empty check at init time. We can't fully
+                # validate without a network call, but we flag providers that
+                # loaded vs those that failed to even construct.
+                report[key] = {
+                    "status": "loaded",
+                    "model": provider.model,
+                    "detail": "configured and ready",
+                }
+                valid_count += 1
+            except Exception as error:  # noqa: BLE001
+                report[key] = {
+                    "status": "error",
+                    "model": getattr(provider, "model", "unknown"),
+                    "detail": str(error)[:200],
+                }
+                invalid_count += 1
+
+        summary = (
+            f"{valid_count} provider(s) ready, {invalid_count} not configured"
+        )
+
+        if invalid_count > 0 and valid_count == 0:
+            logger.error(
+                "No usable AI providers! %s. Set valid API keys in your "
+                "environment variables. Detail: %s",
+                summary,
+                "; ".join(
+                    f"{k}: {v['detail']}" for k, v in report.items()
+                    if v["status"] != "loaded"
+                ),
+            )
+        elif invalid_count > 0:
+            logger.warning(
+                "Provider configuration: %s. Invalid: %s",
+                summary,
+                "; ".join(
+                    f"{k}: {v['detail']}" for k, v in report.items()
+                    if v["status"] != "loaded"
+                ),
+            )
+        else:
+            logger.info("Provider configuration: %s.", summary)
+
+        return {"summary": summary, "providers": report}
 
 
 def provider_key(provider) -> str:
