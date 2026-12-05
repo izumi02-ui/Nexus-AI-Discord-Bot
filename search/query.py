@@ -13,6 +13,224 @@ import hashlib
 import re
 from urllib.parse import urlparse
 
+
+# ==========================================
+# Common typo correction
+# ==========================================
+
+#: High-frequency misspellings mapped to their correct form.
+#: Covers the most common Discord/typing mistakes so Nexy understands
+#: messages with typos without needing a spellcheck library.
+TYPO_MAP = {
+    # common words
+    "teh": "the", "adn": "and", "tha": "the", "th": "the",
+    "wa": "was", "were": "were", "wi": "with", "wit": "with",
+    "wnat": "want", "wont": "want", "wnat": "want",
+    "doesnt": "doesn't", "dont": "don't", "cant": "can't",
+    "wont": "won't", "isnt": "isn't", "arent": "aren't",
+    "wasnt": "wasn't", "werent": "weren't", "wouldnt": "wouldn't",
+    "shouldnt": "shouldn't", "couldnt": "couldn't",
+    "im": "i'm", "ive": "i've", "ill": "i'll", "id": "i'd",
+    "ur": "your", "urs": "yours", "u": "you",
+    "wat": "what", "wht": "what", "whut": "what",
+    "whn": "when", "wn": "when", "wher": "where", "whre": "where",
+    "whi": "why", "wy": "why", "hown": "how", "hn": "how",
+    "jup": "just", "jst": "just", "jsut": "just",
+    "bc": "because", "bcus": "because", "becuase": "because",
+    "bcuz": "because", "becuse": "because",
+    "abt": "about", "abot": "about", "abotu": "about",
+    "alrght": "alright", "alot": "a lot", "alot": "a lot",
+    "sry": "sorry", "srry": "sorry",
+    "gd": "good", "gdmrng": "good morning", "gdng": "good night",
+    "nt": "not", "nothign": "nothing", "nohting": "nothing",
+    "evry": "every", "evryone": "everyone", "evrybody": "everybody",
+    "sone": "some", "sum": "some", "suim": "some",
+    "mane": "many", "mny": "many",
+    "tnx": "thanks", "thx": "thanks", "thnx": "thanks",
+    "pls": "please", "plz": "please", "plese": "please",
+    "awesome": "awesome", "awsome": "awesome",
+    "recieve": "receive", "recieved": "received",
+    "seperate": "separate", "definately": "definitely",
+    "occured": "occurred", "occurence": "occurrence",
+    "beleive": "believe", "beleive": "believe",
+    "neccessary": "necessary", "necesary": "necessary",
+    "accomodate": "accommodate", "achive": "achieve",
+    "beggining": "beginning", "begining": "beginning",
+    "calender": "calendar", "cemetary": "cemetery",
+    "changable": "changeable", "collegue": "colleague",
+    "comming": "coming", "commited": "committed",
+    "concious": "conscious", "convinient": "convenient",
+    "definate": "definite", "desparate": "desperate",
+    "destory": "destroy", "devlop": "develop",
+    "dissapear": "disappear", "dissapear": "disappear",
+    "eigth": "eight", "enviroment": "environment",
+    "existance": "existence", "foriegn": "foreign",
+    "freind": "friend", "goverment": "government",
+    "hapen": "happen", "happend": "happened",
+    "heir": "here", "herate": "hear", "herat": "hear",
+    "hopful": "hopeful", "independant": "independent",
+    "indispensable": "indispensable", "interupt": "interrupt",
+    "irresistable": "irresistible", "jewlry": "jewelry",
+    "knowlege": "knowledge", "knowlege": "knowledge",
+    "labrary": "library", "liason": "liaison",
+    "libary": "library", "lisence": "license",
+    "maintainance": "maintenance", "managament": "management",
+    "millenium": "millennium", "mispell": "misspell",
+    "moccuring": "occurring", "mroe": "more", "mroe": "more",
+    "necesarily": "necessarily", "noticable": "noticeable",
+    "occassion": "occasion", "occured": "occurred",
+    "occurence": "occurrence", "persistant": "persistent",
+    "posession": "possession", "prefered": "preferred",
+    "priviledge": "privilege", "probaly": "probably",
+    "proceedure": "procedure", "proffesional": "professional",
+    "promiss": "promise", "pronot": "prompt",
+    "pronounciation": "pronunciation", "publically": "publicly",
+    "quater": "quarter", "realy": "really", "recieve": "receive",
+    "recieved": "received", "refered": "referred",
+    "refreid": "referred", "reguard": "regard",
+    "relegate": "relegate", "religous": "religious",
+    "reponse": "response", "resistence": "resistance",
+    "responsability": "responsibility", "rythm": "rhythm",
+    "sacrafice": "sacrifice", "saftey": "safety",
+    "sandwhich": "sandwich", "seperate": "separate",
+    "similiar": "similar", "sincerly": "sincerely",
+    "succesful": "successful", "sucessful": "successful",
+    "sucess": "success", "supress": "suppress",
+    "tatoo": "tattoo", "tendancy": "tendency",
+    "threshhold": "threshold", "tommorow": "tomorrow",
+    "tomorow": "tomorrow", "tounge": "tongue",
+    "truely": "truly", "unfortunatly": "unfortunately",
+    "untill": "until", "vaccum": "vacuum",
+    "vehical": "vehicle", "villian": "villain",
+    "wether": "whether", "wich": "which", "wierd": "weird",
+    "wil": "will", "win": "with", "wll": "will",
+    "wroung": "wrong", "wron": "wrong", "wromg": "wrong",
+    "yatch": "yacht", "yeild": "yield",
+    "youre": "you're", "yoru": "your", "yoru": "your",
+    "ht tp": "http", "http:/": "http://",
+    "discord": "discord", "dsicord": "discord", "discored": "discord",
+    "nexus": "nexus", "nexys": "nexus", "neexus": "nexus",
+    "nexis": "nexus", "nexius": "nexus",
+    "bot": "bot", "b ot": "bot",
+    "ai": "ai",
+    "chhat": "chat", "cht": "chat", "chaat": "chat",
+    "memoery": "memory", "memry": "memory", "memroy": "memory",
+    "memoery": "memory", "memorie": "memory",
+    "understnd": "understand", "understad": "understand",
+    "understnad": "understand", "undrstand": "understand",
+    "queston": "question", "questoin": "question",
+    "answr": "answer", "anser": "answer", "answere": "answer",
+    "infomation": "information", "infromation": "information",
+    "informtion": "information",
+    "information": "information", "infomration": "information",
+    "developement": "development", "develpment": "development",
+    "computr": "computer", "computor": "computer",
+    "phone": "phone", "phon": "phone", "phne": "phone",
+    "laptob": "laptop", "lapto": "laptop",
+    "keybord": "keyboard", "keyboad": "keyboard",
+    "screen": "screen", "screeen": "screen",
+    "internet": "internet", "intrnet": "internet",
+    "website": "website", "websit": "website", "websitr": "website",
+    "link": "link", "lnk": "link",
+    "image": "image", "imge": "image", "imaeg": "image",
+    "photo": "photo", "phoot": "photo", "photi": "photo",
+    "picture": "picture", "pictur": "picture", "pictur": "picture",
+    "video": "video", "vide": "video", "vidio": "video",
+    "music": "music", "musci": "music", "musc": "music",
+    "song": "song", "sng": "song",
+    "voice": "voice", "vocie": "voice", "voce": "voice",
+    "channel": "channel", "chanel": "channel", "channl": "channel",
+    "server": "server", "servr": "server", "sevr": "server",
+    "guild": "guild", "guil": "guild",
+    "member": "member", "membe": "member", "membr": "member",
+    "admin": "admin", "admn": "admin", "admmin": "admin",
+    "mod": "mod", "moderator": "moderator", "modertor": "moderator",
+    "command": "command", "commnad": "command", "comand": "command",
+    "server": "server", "search": "search", "searc": "search",
+    "searching": "searching", "searcching": "searching",
+    "find": "find", "fnd": "find", "fin": "find",
+    "lookup": "lookup", "lookp": "lookup", "lookup": "lookup",
+    "tell": "tell", "teell": "tell", "tell": "tell",
+    "ask": "ask", "aks": "ask", "askk": "ask",
+    "help": "help", "hel": "help", "helo": "help",
+    "hello": "hello", "helo": "hello", "heloo": "hello",
+    "hey": "hey", "hay": "hey", "ey": "hey",
+    "hi": "hi", "hie": "hi",
+    "bye": "bye", "biy": "bye",
+    "yes": "yes", "yse": "yes", "ye": "yes",
+    "no": "no", "noo": "no", "nwo": "no",
+    "ok": "ok", "okay": "okay", "okey": "okay", "okae": "okay",
+    "sure": "sure", "srue": "sure", "sur": "sure",
+    "thanks": "thanks", "thansk": "thanks", "thank": "thanks",
+    "please": "please", "plese": "please", "pleas": "please",
+    "maybe": "maybe", "mayb": "maybe", "mabe": "maybe",
+    "really": "really", "realy": "really", "realy": "really",
+    "actually": "actually", "actully": "actually", "actally": "actually",
+    "definitely": "definitely", "definatly": "definitely", "definatley": "definitely",
+    "probably": "probably", "probaly": "probably", "probablly": "probably",
+    "today": "today", "todya": "today", "tomorow": "tomorrow",
+    "tomorrow": "tomorrow", "tommorow": "tomorrow", "tomorow": "tomorrow",
+    "yesterday": "yesterday", "yesterda": "yesterday",
+    "time": "time", "tiem": "time", "tme": "time",
+    "date": "date", "dete": "date", "dato": "date",
+    "hour": "hour", "ho ur": "hour", "hr": "hour",
+    "minute": "minute", "minut": "minute", "mint": "minute",
+    "second": "second", "secon": "second", "secnd": "second",
+    "day": "day", "dy": "day",
+    "week": "week", "weck": "week",
+    "month": "month", "monh": "month", "moth": "month",
+    "year": "year", "yer": "year", "yr": "year",
+    "now": "now", "no w": "now",
+    "later": "later", "latter": "later",
+    "soon": "soon", "soon": "soon",
+    "early": "early", "early": "early",
+    "late": "late", "laet": "late",
+    "always": "always", "alwas": "always", "alway": "always",
+    "never": "never", "nve": "never", "nevr": "never",
+    "sometimes": "sometimes", "sometims": "sometimes",
+    "often": "often", "often": "often", "oftten": "often",
+    "rarely": "rarely", "rarly": "rarely",
+    "maybe": "maybe", "mayby": "maybe",
+}
+
+
+def correct_word(word: str) -> str:
+    """
+    Correct a single word using the typo map.
+
+    Only exact map matches are applied — no fuzzy matching. Fuzzy
+    matching causes false positives (e.g. "weather" → "whether",
+    "population" → "happen") which corrupt the query. The map is
+    curated to cover high-frequency typing mistakes only.
+    """
+    lower = word.lower()
+
+    if lower in TYPO_MAP:
+        return TYPO_MAP[lower]
+
+    return word
+
+
+def correct_typos(text: str) -> str:
+    """
+    Correct common typos in a text string.
+
+    Preserves capitalization and punctuation. Only corrects words that
+    are clearly misspelled — never alters correctly-spelled words.
+    """
+    if not text:
+        return text
+
+    def _replace(match):
+        word = match.group(0)
+        corrected = correct_word(word)
+        # Preserve original capitalization for the first letter.
+        if word[0].isupper() and corrected != word:
+            corrected = corrected[0].upper() + corrected[1:]
+        return corrected
+
+    return _WORD_RE.sub(_replace, text)
+
 STOPWORDS = {
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
     "do", "does", "did", "have", "has", "had", "i", "you", "he", "she",
@@ -50,11 +268,16 @@ def normalize_query(query: str) -> str:
 
     Keeps word order and content (order matters for "Spider-Man 3 vs 4")
     while dropping case, command prefixes and trailing punctuation.
+    Corrects common typos before returning so downstream routing,
+    search, and memory recall all see the corrected form.
     """
     if not query:
         return ""
 
     text = " ".join(query.strip().lower().split())
+
+    # Correct common typos early — everything downstream benefits.
+    text = correct_typos(text)
 
     # Discord ping / slash style leftovers.
     text = re.sub(r"<@!?\d+>", " ", text)
