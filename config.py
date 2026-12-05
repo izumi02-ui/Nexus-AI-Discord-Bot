@@ -58,7 +58,7 @@ DEFAULT_PROVIDER = os.getenv(
 
 _openrouter_models = os.getenv(
     "OPENROUTER_MODELS",
-    "google/gemma-3-27b-it:free,openrouter/free",
+    "google/gemma-4-31b-it:free,openrouter/free",
 )
 
 OPENROUTER_MODELS = [

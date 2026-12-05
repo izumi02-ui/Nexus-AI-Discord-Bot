@@ -73,6 +73,8 @@ class DeepSeekProvider(BaseProvider):
         self,
         user_id: int,
         conversation: List[Dict],
+        *,
+        capability: str | None = None,
     ) -> str:
 
         response = await self.client.chat.completions.create(

@@ -100,15 +100,61 @@ class OpenRouterProvider(BaseProvider):
 
         logger.info("OpenRouter ready.")
 
+    #: Model-id fragments that indicate a model supports image (vision) input.
+    #: Used to pick a vision-capable model from the chain when the request
+    #: carries inline images. Keep this list current with OpenRouter's catalog.
+    VISION_MODEL_FRAGMENTS = (
+        "gemma-4", "gemma-3-nano", "gemma-3n",
+        "nemotron-3.5-super-vl", "nemotron-3-nano-omni",
+        "qwen3.8", "qwen2.5-vl", "qwen-vl",
+        "dots-3", "inkling", "lyria-3",
+        "vl", "omni", "vision",
+    )
+
+    def _vision_capable_models(self) -> list[str]:
+        """Return the configured models that are known to accept image input."""
+        capable = []
+        for model in self.models:
+            lowered = model.lower()
+            if lowered == "openrouter/free":
+                # The auto-router selects a free model matching the request's
+                # needs, including image understanding when images are present.
+                capable.append(model)
+            elif any(frag in lowered for frag in self.VISION_MODEL_FRAGMENTS):
+                capable.append(model)
+        return capable
+
+    def _select_model(self, capability: str | None) -> tuple[str, list[str]]:
+        """Pick the primary model and fallback chain for a request.
+
+        When a vision capability is requested and the first model cannot see
+        images, choose the first vision-capable model from the chain instead -
+        otherwise the multimodal content blocks would be sent to a text-only
+        model and silently dropped.
+        """
+        if capability == "vision":
+            vision_models = self._vision_capable_models()
+            if vision_models:
+                primary = vision_models[0]
+                # Keep the remaining chain as fallbacks (vision models first,
+                # then the rest of the configured models).
+                rest = [m for m in self.models if m != primary]
+                fallbacks = vision_models[1:] + [
+                    m for m in rest if m not in vision_models
+                ]
+                return primary, fallbacks
+
+        return self.models[0], self.models[1:]
+
     async def ask(
         self,
         user_id: int,
         conversation: List[Dict],
         *,
         grounded: bool | None = None,
+        capability: str | None = None,
     ) -> str:
-        primary_model = self.models[0]
-        fallback_models = self.models[1:]
+        primary_model, fallback_models = self._select_model(capability)
 
         extra_body = {}
 

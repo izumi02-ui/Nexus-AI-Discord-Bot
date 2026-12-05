@@ -42,6 +42,8 @@ class BaseProvider(ABC):
         self,
         user_id: int,
         conversation: List[Dict],
+        *,
+        capability: str | None = None,
     ) -> str:
         pass
 

@@ -303,6 +303,7 @@ class ProviderManager:
                 response = await provider.ask(
                     user_id=user_id,
                     conversation=conversation,
+                    capability=capability,
                 )
 
                 if not response or not str(response).strip():

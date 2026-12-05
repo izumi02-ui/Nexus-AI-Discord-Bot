@@ -78,6 +78,8 @@ class GeminiProvider(BaseProvider):
         self,
         user_id: int,
         conversation: List[Dict],
+        *,
+        capability: str | None = None,
     ) -> str:
 
         prompt = self._build_prompt(
