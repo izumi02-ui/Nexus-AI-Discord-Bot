@@ -157,6 +157,11 @@ class NexusBot(commands.Bot):
 
         await super().close()
 
+        # Force-close any lingering aiohttp sessions. Wavelink creates an
+        # internal aiohttp client that it doesn't close on its own, which
+        # causes "Unclosed client session" warnings at shutdown.
+        await _force_close_aiohttp_sessions()
+
 
 bot = NexusBot()
 
@@ -1087,6 +1092,36 @@ async def shutdown_cleanup():
     try:
         from utils.attachment_parser import close_client
         await close_client()
+    except Exception:  # noqa: BLE001 - cleanup must never raise
+        pass
+
+    await _force_close_aiohttp_sessions()
+
+
+async def _force_close_aiohttp_sessions():
+    """Close any aiohttp ClientSessions left open by libraries like wavelink.
+
+    Wavelink creates an internal aiohttp client that it doesn't close on
+    shutdown, which produces "Unclosed client session" warnings. This walks
+    the current event loop's session registry and closes them all.
+    """
+    try:
+        import aiohttp
+        import gc
+
+        # Collect all ClientSession instances via the garbage collector.
+        closed = 0
+
+        for obj in gc.get_objects():
+            if isinstance(obj, aiohttp.ClientSession) and not obj.closed:
+                try:
+                    await obj.close()
+                    closed += 1
+                except Exception:  # noqa: BLE001 - closing must never raise
+                    pass
+
+        if closed:
+            logger.info("Closed %d lingering aiohttp session(s) on shutdown.", closed)
     except Exception:  # noqa: BLE001 - cleanup must never raise
         pass
 
