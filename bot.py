@@ -428,10 +428,11 @@ async def maybe_handle_profile_inspection(
 ) -> bool:
     """Handle a request to inspect a user's profile / profile picture.
 
-    Fetches the target user's avatar as an inline image and supplies profile
-    metadata so the vision-capable model can actually see and describe the
-    profile picture. Returns True when handled (so the caller skips the
-    normal AI reply), False otherwise.
+    Fetches the target user's avatar and banner as inline images and supplies
+    full profile metadata (roles, account age, accent color, premium status,
+    etc.) so the vision-capable model can see and describe the entire profile.
+    Returns True when handled (so the caller skips the normal AI reply),
+    False otherwise.
     """
     if not _looks_like_profile_request(text):
         return False
@@ -441,7 +442,7 @@ async def maybe_handle_profile_inspection(
     if target_id is None:
         return False
 
-    # Find the member/user object to pull avatar + profile metadata from.
+    # Find the member/user object to pull profile data from.
     member = None
     if message.guild is not None:
         member = message.guild.get_member(target_id)
@@ -449,15 +450,23 @@ async def maybe_handle_profile_inspection(
     user = member if member is not None else message.author
 
     avatar_url = None
+    banner_url = None
+
     try:
         avatar_url = user.display_avatar.url
-    except Exception:  # noqa: BLE001 - avatar URL may be unavailable
+    except Exception:  # noqa: BLE001
         avatar_url = None
 
-    # Build profile metadata text.
+    try:
+        banner_url = user.banner_url
+    except Exception:  # noqa: BLE001
+        banner_url = None
+
+    # --- Build full profile metadata ---
     meta_lines = [
-        f"Profile metadata for user {user.id}:",
+        f"Full profile for Discord user {user.id}:",
         f"- username: {getattr(user, 'name', 'unknown')}",
+        f"- display name: {getattr(user, 'display_name', 'unknown')}",
     ]
 
     discriminator = getattr(user, "discriminator", None)
@@ -465,21 +474,85 @@ async def maybe_handle_profile_inspection(
     if discriminator and discriminator != "0":
         meta_lines.append(f"- discriminator: {discriminator}")
 
-    meta_lines.append(f"- display name: {getattr(user, 'display_name', 'unknown')}")
+    # Account creation date.
+    created_at = getattr(user, "created_at", None)
 
-    joined = getattr(member, "joined_at", None) if member is not None else None
+    if created_at is not None:
+        meta_lines.append(
+            f"- account created: {created_at.strftime('%Y-%m-%d')}"
+        )
 
-    if joined is not None:
-        meta_lines.append(f"- joined this server: {joined.strftime('%Y-%m-%d')}")
+    # Accent color (the color shown next to the name).
+    accent = getattr(user, "accent_color", None)
 
-    banner_url = getattr(user, "banner_url", None)
+    if accent is not None:
+        try:
+            hex_color = f"#{accent:06x}"
+            meta_lines.append(f"- accent color: {hex_color}")
+        except (TypeError, ValueError):
+            meta_lines.append("- accent color: default")
 
-    if banner_url:
-        meta_lines.append(f"- banner url: {banner_url}")
+    # Premium (Nitro) status.
+    premium_since = getattr(member, "premium_since", None) if member is not None else None
+
+    if premium_since is not None:
+        meta_lines.append(
+            f"- Nitro booster since: {premium_since.strftime('%Y-%m-%d')}"
+        )
+
+    # Server roles.
+    if member is not None:
+        roles = getattr(member, "roles", None) or []
+        # Exclude the @everyone role (id 0) and the @here role.
+        role_names = [
+            r.mention
+            for r in roles
+            if getattr(r, "id", 0) not in (0, message.guild.id if message.guild else 0)
+            and not getattr(r, "mentionable", False)
+        ]
+
+        if role_names:
+            meta_lines.append(
+                f"- roles ({len(role_names)}): {', '.join(role_names[:15])}"
+                + (" ..." if len(role_names) > 15 else "")
+            )
+
+        top_role = getattr(member, "top_role", None)
+
+        if top_role is not None and not getattr(top_role, "is_default", False):
+            meta_lines.append(f"- highest role: {top_role.mention}")
+
+        joined = getattr(member, "joined_at", None)
+
+        if joined is not None:
+            meta_lines.append(f"- joined this server: {joined.strftime('%Y-%m-%d')}")
+
+        pending = getattr(member, "pending", None)
+
+        if pending:
+            meta_lines.append("- pending: has not yet accepted the invite")
+
+    # Public flags / badges (e.g. HypeSquad, Early Supporter).
+    public_flags = getattr(user, "public_flags", None)
+
+    if public_flags:
+        try:
+            flag_names = []
+            for flag in public_flags:
+                flag_name = getattr(flag, "name", str(flag))
+                flag_names.append(flag_name)
+            if flag_names:
+                meta_lines.append(
+                    f"- badges: {', '.join(flag_names)}"
+                )
+        except Exception:  # noqa: BLE001
+            pass
 
     meta_lines.append(
-        "Describe what you can see in the profile picture and summarize the "
-        "profile details. Be honest about what the image actually shows."
+        "You are being shown the user's profile picture and banner as images. "
+        "Describe what you can see in them and summarize the profile details "
+        "above. Be honest about what the images actually show - if something "
+        "is unclear or absent, say so."
     )
 
     profile_context = "\n".join(meta_lines)
@@ -493,15 +566,270 @@ async def maybe_handle_profile_inspection(
             "content_type": "image/png",
         })
 
-    # No avatar to show: still answer from the metadata alone.
+    if banner_url:
+        extra_attachments.append({
+            "url": banner_url,
+            "filename": "profile_banner.png",
+            "content_type": "image/png",
+        })
+
+    # No images to show: still answer from the metadata alone.
     if not extra_attachments:
-        profile_context += "\n\n(No profile picture was available to display.)"
+        profile_context += "\n\n(No profile picture or banner was available to display.)"
 
     try:
         outcome = await answer_for(
             message,
             text,
             extra_attachments=extra_attachments,
+            extra_context=profile_context,
+        )
+    except Exception as error:
+        await message.reply(
+            f"⚠️ {error}",
+            mention_author=False,
+        )
+        return True
+
+    await send_ai_response(message.channel, outcome, message.author)
+
+    return True
+
+
+# ============================================
+# Natural emoji reactions
+# ============================================
+
+#: Emoji Nexy uses to react naturally to messages. Keyed by simple content
+#: patterns; the first matching pattern wins. Kept lightweight so reacting
+#: never blocks or slows the reply.
+REACTION_PATTERNS: list[tuple[tuple[str, ...], str]] = [
+    (
+        ("lol", "lmao", "lmfao", "lolz", "😂", "🤣"),
+        "😂",
+    ),
+    (
+        ("haha", "hahaha", "lol", "lolz"),
+        "😂",
+    ),
+    (
+        ("awesome", "amazing", "incredible", "awesome!", "so good", "nice"),
+        "🔥",
+    ),
+    (
+        ("thanks", "thank you", "thx", "ty", "appreciate"),
+        "💜",
+    ),
+    (
+        ("❤", "love", "love this", "so cute", "adorable"),
+        "❤️",
+    ),
+    (
+        ("wow", "whoa", "insane", "crazy"),
+        "😮",
+    ),
+    (
+        ("sad", "sorry to hear", "r.i.p", "rip", "depressed", "down"),
+        "😔",
+    ),
+    (
+        ("congrats", "congratulations", "won", "won!", "achievement"),
+        "🎉",
+    ),
+    (
+        ("??", "whats this", "whats that", "what is this", "how does", "why does", "explain how"),
+        "🤔",
+    ),
+    (
+        ("ok", "okay", "k", "kk", "got it", "sounds good", "makes sense"),
+        "👍",
+    ),
+]
+
+#: Cooldown between reactions to avoid spamming emojis on every message.
+REACTION_COOLDOWN_SECONDS = 15
+_last_reaction_at: dict[int, float] = {}
+
+
+def _pick_reaction(text: str) -> str | None:
+    """Pick a natural emoji reaction for a message, or None."""
+    lower = (text or "").lower()
+
+    for patterns, emoji in REACTION_PATTERNS:
+        if any(p in lower for p in patterns):
+            return emoji
+
+    return None
+
+
+async def maybe_react(message: discord.Message) -> None:
+    """React to a message with a natural emoji, like a person would.
+
+    Runs in the background after the reply so it never blocks the response.
+    Respects a per-channel cooldown to avoid spamming.
+    """
+    import time
+
+    emoji = _pick_reaction(message.content)
+
+    if emoji is None:
+        return
+
+    now = time.monotonic()
+    channel_key = message.channel.id
+
+    if now - _last_reaction_at.get(channel_key, 0) < REACTION_COOLDOWN_SECONDS:
+        return
+
+    _last_reaction_at[channel_key] = now
+
+    try:
+        await message.add_reaction(emoji)
+    except (discord.HTTPException, discord.Forbidden, discord.NotFound):
+        # No reaction permission or message deleted - skip silently.
+        pass
+
+
+# ============================================
+# Who is this person?
+# ============================================
+
+def _looks_like_who_request(text: str) -> bool:
+    """True when the message asks who a user is."""
+    lower = (text or "").lower().strip()
+
+    who_patterns = (
+        "who is", "whos", "who's", "who are",
+        "tell me about", "what do you know about",
+        "describe", "what is",
+    )
+
+    if not any(p in lower for p in who_patterns):
+        return False
+
+    # Accept generic references like "this person" / "that user" too.
+    generic_refs = ("this person", "that person", "this user", "that user",
+                     "this guy", "that guy", "this member", "that member")
+
+    if any(g in lower for g in generic_refs):
+        return True
+
+    # Must mention at least one user or name-like token.
+    return bool(message_mentions_someone(text))
+
+
+def message_mentions_someone(text: str) -> bool:
+    """True if the text contains a @mention or a capitalized name."""
+    if "@" in text:
+        return True
+
+    # Look for capitalized words (2+ chars) that look like names.
+    words = text.replace("?", " ").replace("!", " ").split()
+
+    for word in words:
+        cleaned = word.strip(".,!?;:'\"()[]")
+        if len(cleaned) >= 2 and cleaned[0].isupper() and cleaned.isalpha():
+            return True
+
+    return False
+
+
+def _resolve_who_target(message: discord.Message, text: str) -> discord.Member | discord.User | None:
+    """Resolve the user being asked about."""
+    # Prefer an explicit Discord mention.
+    for mention in message.mentions:
+        if mention.id != bot.user.id:
+            return mention
+
+    # Otherwise try to find a member whose name matches a token in the text.
+    if message.guild is None:
+        return None
+
+    words = [
+        w.strip(".,!?;:'\"()[]").lower()
+        for w in text.replace("@", " ").split()
+    ]
+
+    for member in message.guild.members:
+        name = (getattr(member, "name", "") or "").lower()
+        nick = (getattr(member, "nick", None) or "").lower()
+        display = (getattr(member, "display_name", "") or "").lower()
+
+        for candidate in words:
+            if not candidate or len(candidate) < 2:
+                continue
+            if candidate in name or candidate in nick or candidate in display:
+                return member
+
+    return None
+
+
+async def maybe_handle_who_request(
+    message: discord.Message,
+    text: str,
+) -> bool:
+    """Handle 'who is X?' - combine Discord data with Nexy's stored memory.
+
+    Returns True when handled, False otherwise.
+    """
+    if not _looks_like_who_request(text):
+        return False
+
+    target = _resolve_who_target(message, text)
+
+    if target is None:
+        return False
+
+    # Collect what Nexy remembers about this person.
+    from database.fact_manager import get_facts
+
+    remembered = get_facts(target.id, limit=10)
+
+    # Build a profile summary from Discord data.
+    member = target if isinstance(target, discord.Member) else None
+    user = target
+
+    summary_lines = [
+        f"Here is what I know about {target.display_name} (user id {target.id}):",
+        f"- Discord username: {getattr(user, 'name', 'unknown')}",
+        f"- Display name: {target.display_name}",
+    ]
+
+    if member is not None:
+        joined = getattr(member, "joined_at", None)
+
+        if joined is not None:
+            summary_lines.append(
+                f"- Joined this server: {joined.strftime('%Y-%m-%d')}"
+            )
+
+        roles = [
+            r.mention
+            for r in (getattr(member, "roles", None) or [])
+            if getattr(r, "id", 0) != 0
+        ]
+
+        if roles:
+            summary_lines.append(
+                f"- Roles ({len(roles)}): {', '.join(roles[:10])}"
+                + (" ..." if len(roles) > 10 else "")
+            )
+
+    if remembered:
+        summary_lines.append("- What I remember from our conversations:")
+        for fact in remembered:
+            summary_lines.append(f"  - {fact}")
+    else:
+        summary_lines.append(
+            "- I don't have any saved memories of this person yet."
+        )
+
+    profile_context = "\n".join(summary_lines)
+
+    try:
+        outcome = await answer_for(
+            message,
+            text,
             extra_context=profile_context,
         )
     except Exception as error:
@@ -567,6 +895,11 @@ async def on_message(message: discord.Message):
         if await maybe_handle_profile_inspection(message, user_message):
             return
 
+        # Natural request to learn who someone is - combines Discord data
+        # with what Nexy remembers about that person.
+        if await maybe_handle_who_request(message, user_message):
+            return
+
         if not cooldown.allow("ask", message.author.id):
             await message.reply(
                 cooldown.message("ask", message.author.id),
@@ -592,6 +925,10 @@ async def on_message(message: discord.Message):
                 f"⚠️ {error}",
                 mention_author=False,
             )
+
+        # React naturally to the user's message, like a person would.
+        # Runs after the reply so it never delays the answer.
+        asyncio.create_task(maybe_react(message))
 
     await bot.process_commands(message)
 
