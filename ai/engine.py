@@ -72,6 +72,7 @@ class AIEngine:
             "refusals": 0,
             "knowledge_hits": 0,
             "cache_hits": 0,
+            "retry_skipped": 0,
             "total_seconds": 0.0,
         }
 
@@ -232,6 +233,20 @@ class AIEngine:
         # ==========================
         # Re-ask once, with the evidence in front of it
         # ==========================
+        # Skip the repair pass when every search tool is already cooled down
+        # (429/401/403/402). Waiting for a second AI call that will have no
+        # evidence is pure latency — the first answer already had nothing
+        # to ground against, and re-asking won't change that.
+        all_tools_cooled = (
+            verification.needs_retry
+            and getattr(settings, "auto_retry_with_search", True)
+            and not self._any_search_tool_usable(route)
+        )
+
+        if all_tools_cooled:
+            self.stats["retry_skipped"] += 1
+            verification.needs_retry = False
+
         if (
             verification.needs_retry
             and getattr(settings, "auto_retry_with_search", True)
@@ -319,6 +334,24 @@ class AIEngine:
         note = build_attachment_context(result)
 
         return f"{context_note}\n\n{note}" if context_note else note
+
+    def _any_search_tool_usable(self, route: dict) -> bool:
+        """True when at least one tool in the route is not on cooldown.
+
+        Used to skip the re-ask pass when every search tool already
+        failed with an auth/rate-limit error and is cooling down.
+        """
+        from tools.manager import tool_manager
+
+        tools = route.get("tools") or []
+        if not tools:
+            # No search tools were selected — nothing to retry with.
+            return False
+
+        return any(
+            (tool := tool_manager.get(name)) is not None and tool.usable
+            for name in tools
+        )
 
     async def _gather(self, message: str, route: dict, user_id: int):
         try:

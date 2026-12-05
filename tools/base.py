@@ -45,7 +45,15 @@ class ToolHealth:
         self.last_error = str(error)[:400]
         self.last_error_at = now_utc().isoformat(timespec="seconds")
 
-        if self.failures >= self.FAILURE_LIMIT:
+        # Auth and rate-limit errors are not transient — cool down immediately
+        # instead of burning 3 attempts. 429 = rate limited, 401 = bad token,
+        # 403 = forbidden, 402 = payment required. These will not succeed on
+        # retry within the cooldown window.
+        error_text = str(error)
+        fatal_patterns = ("429", "401", "403", "402", "RESOURCE_EXHAUSTED")
+        is_fatal = any(p in error_text for p in fatal_patterns)
+
+        if is_fatal or self.failures >= self.FAILURE_LIMIT:
             self.cooldown_until = now_utc().timestamp() + self.COOLDOWN
             self.failures = 0
 

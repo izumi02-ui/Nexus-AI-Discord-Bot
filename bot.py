@@ -1157,8 +1157,19 @@ async def on_message(message: discord.Message):
             return
 
         try:
-            async with message.channel.typing():
+            await message.channel.typing()
+
+            typing_task = asyncio.create_task(
+                _keep_typing_alive(message.channel),
+                name="nexy-typing-indicator",
+            )
+
+            try:
                 outcome = await answer_for(message, user_message)
+            finally:
+                typing_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await typing_task
 
             await send_ai_response(
                 message.channel,
@@ -1198,8 +1209,19 @@ async def ai(ctx, *, message):
         return
 
     try:
-        async with ctx.channel.typing():
+        await ctx.channel.typing()
+
+        typing_task = asyncio.create_task(
+            _keep_typing_alive(ctx.channel),
+            name="nexy-typing-indicator",
+        )
+
+        try:
             outcome = await answer_for(ctx.message, message)
+        finally:
+            typing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await typing_task
 
         await send_ai_response(
             ctx,
@@ -1361,6 +1383,29 @@ async def _force_close_aiohttp_sessions():
 # ============================================
 # Typing indicator that stays alive
 # ============================================
+
+#: Discord drops the typing indicator after ~10 seconds. The AI pipeline
+#: (search + model generation + verification) can easily take longer, so a
+#: background task refreshes it periodically with ``await channel.typing()``.
+TYPING_REFRESH_SECONDS = 5.0
+
+
+async def _keep_typing_alive(channel):
+    """Keep the typing indicator alive in the background.
+
+    Discord drops the typing indicator after ~10 seconds. This task
+    periodically calls ``await channel.typing()`` which sends a fresh
+    10-second indicator each time. Runs until cancelled by the caller.
+    """
+    try:
+        while True:
+            await asyncio.sleep(TYPING_REFRESH_SECONDS)
+            try:
+                await channel.typing()
+            except (discord.HTTPException, discord.Forbidden, discord.NotFound):
+                pass
+    except asyncio.CancelledError:
+        pass
 
 
 if __name__ == "__main__":
