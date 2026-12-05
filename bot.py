@@ -16,10 +16,12 @@ every subsystem here is optional and reports its own state instead.
 """
 
 import asyncio
+import contextlib
 import importlib
 import math
 import os
 import pkgutil
+import random
 import traceback
 
 import discord
@@ -403,6 +405,9 @@ async def maybe_handle_invite_to_vc(message: discord.Message, text: str) -> bool
         )
         return True
 
+    # Small natural pause before sending the invite.
+    await asyncio.sleep(random.uniform(0.3, 0.8))
+
     await send_ai_response(
         message.channel,
         {"raw": confirmation, "response": confirmation},
@@ -606,6 +611,9 @@ async def maybe_handle_profile_inspection(
             mention_author=False,
         )
         return True
+
+    # Small natural pause before replying.
+    await asyncio.sleep(random.uniform(0.4, 1.2))
 
     await send_ai_response(message.channel, outcome, message.author)
 
@@ -855,6 +863,9 @@ async def maybe_handle_who_request(
         )
         return True
 
+    # Small natural pause before replying.
+    await asyncio.sleep(random.uniform(0.4, 1.2))
+
     await send_ai_response(message.channel, outcome, message.author)
 
     return True
@@ -925,8 +936,23 @@ async def on_message(message: discord.Message):
             return
 
         try:
-            async with message.channel.typing():
+            await message.channel.trigger_typing()
+
+            typing_task = asyncio.create_task(
+                _keep_typing_alive(message.channel),
+                name="nexy-typing-indicator",
+            )
+
+            try:
                 outcome = await answer_for(message, user_message)
+            finally:
+                typing_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await typing_task
+
+            # Small natural pause before sending, so the reply doesn't land
+            # instantly like a machine. Feels more human.
+            await asyncio.sleep(random.uniform(0.4, 1.2))
 
             await send_ai_response(
                 message.channel,
@@ -965,24 +991,36 @@ async def ai(ctx, *, message):
 
         return
 
-    async with ctx.typing():
-        try:
-            outcome = await answer_for(ctx.message, message)
+    await ctx.trigger_typing()
+    typing_task = asyncio.create_task(
+        _keep_typing_alive(ctx.channel),
+        name="nexy-typing-indicator",
+    )
 
-            await send_ai_response(
-                ctx,
-                outcome,
-                ctx.author,
-            )
+    try:
+        outcome = await answer_for(ctx.message, message)
 
-        except Exception as error:
-            logger.exception(
-                "AI command failed"
-            )
+        # Small natural pause so the reply doesn't land instantly.
+        await asyncio.sleep(random.uniform(0.4, 1.2))
 
-            await ctx.send(
-                f"⚠️ {error}"
-            )
+        await send_ai_response(
+            ctx,
+            outcome,
+            ctx.author,
+        )
+
+    except Exception as error:
+        logger.exception(
+            "AI command failed"
+        )
+
+        await ctx.send(
+            f"⚠️ {error}"
+        )
+    finally:
+        typing_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await typing_task
 
 
 @bot.command(
@@ -1123,6 +1161,34 @@ async def _force_close_aiohttp_sessions():
         if closed:
             logger.info("Closed %d lingering aiohttp session(s) on shutdown.", closed)
     except Exception:  # noqa: BLE001 - cleanup must never raise
+        pass
+
+
+# ============================================
+# Typing indicator that stays alive
+# ============================================
+
+#: Discord's typing indicator expires after ~10 seconds. If the AI takes
+#: longer (search tools, slow providers), the "Nexy is typing..." disappears.
+#: This helper keeps refreshing it in the background.
+TYPING_REFRESH_SECONDS = 5.0
+
+
+async def _keep_typing_alive(channel):
+    """Keep the typing indicator alive in the background.
+
+    Discord drops the typing indicator after ~10 seconds. This runs as a
+    background task and refreshes it every few seconds until the caller
+    cancels the task. Returns the task so the caller can cancel it.
+    """
+    try:
+        while True:
+            await asyncio.sleep(TYPING_REFRESH_SECONDS)
+            try:
+                await channel.trigger_typing()
+            except (discord.HTTPException, discord.Forbidden, discord.NotFound):
+                pass
+    except asyncio.CancelledError:
         pass
 
 

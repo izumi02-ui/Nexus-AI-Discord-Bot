@@ -328,7 +328,7 @@ SEARCH_MODE = os.getenv("SEARCH_MODE", "auto").lower()
 
 #: Hard deadline for the whole evidence phase, so a dead API cannot stall a reply.
 SEARCH_TIMEOUT = float(
-    os.getenv("SEARCH_TIMEOUT", os.getenv("AI_REQUEST_TIMEOUT", "18"))
+    os.getenv("SEARCH_TIMEOUT", os.getenv("AI_REQUEST_TIMEOUT", "8"))
 )
 
 #: How many sources to collect, and how many independent ones are required
