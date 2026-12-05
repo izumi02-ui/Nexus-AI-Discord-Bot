@@ -1164,7 +1164,7 @@ async def on_message(message: discord.Message):
             return
 
         try:
-            await message.channel.trigger_typing()
+            await _trigger_typing(message.channel)
 
             typing_task = asyncio.create_task(
                 _keep_typing_alive(message.channel),
@@ -1219,7 +1219,7 @@ async def ai(ctx, *, message):
 
         return
 
-    await ctx.trigger_typing()
+    await _trigger_typing(ctx.channel)
     typing_task = asyncio.create_task(
         _keep_typing_alive(ctx.channel),
         name="nexy-typing-indicator",
@@ -1402,6 +1402,15 @@ async def _force_close_aiohttp_sessions():
 TYPING_REFRESH_SECONDS = 5.0
 
 
+async def _trigger_typing(channel):
+    """Trigger typing on any channel type (guild text or DM)."""
+    if isinstance(channel, discord.DMChannel):
+        async with channel.typing():
+            pass
+    else:
+        await channel.trigger_typing()
+
+
 async def _keep_typing_alive(channel):
     """Keep the typing indicator alive in the background.
 
@@ -1413,7 +1422,7 @@ async def _keep_typing_alive(channel):
         while True:
             await asyncio.sleep(TYPING_REFRESH_SECONDS)
             try:
-                await channel.trigger_typing()
+                await _trigger_typing(channel)
             except (discord.HTTPException, discord.Forbidden, discord.NotFound):
                 pass
     except asyncio.CancelledError:
