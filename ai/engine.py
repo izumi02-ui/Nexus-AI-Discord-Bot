@@ -160,6 +160,9 @@ class AIEngine:
         route = request_router.route(
             message,
             has_attachment=has_attachment,
+            # An image question is answered from the image even when delivery
+            # failed - the honest "I cannot see it" note then does the work.
+            has_image=bool(images) or images_expected > 0,
         )
 
         # ==========================
@@ -233,6 +236,7 @@ class AIEngine:
             report=report,
             freshness=route["freshness"],
             knowledge_rows=remembered,
+            image_grounded=bool(images),
         )
 
         # ==========================
@@ -386,46 +390,60 @@ class AIEngine:
         *,
         images_delivered: int = 0,
         images_expected: int = 0,
-    ) -> str:
+    ) -> str | None:
         """
-        Tell the model what was attached, and whether it can actually see it.
+        Tell the model about attachments it cannot fully see.
 
-        Being explicit here matters for accuracy: a model that silently ignores
-        an image will still describe its contents confidently if nothing says
-        otherwise.
+        When every attached image arrived as image data there is nothing to
+        say: the pixels ride on the user's message and the model reads them
+        the way any AI assistant does - one more meta note would make the
+        reply sound like a support ticket instead of a chat. This note exists
+        only for the honest cases (an image that never arrived, a file that is
+        not an image), because a model that silently ignores an image will
+        confidently invent its contents.
         """
+        others = len(attachments) - len(image_attachments(attachments))
+
+        if images_delivered and images_delivered == images_expected and not others:
+            return context_note
+
         names = [
             str(entry.get("filename") or entry.get("url") or "?")
             for entry in attachments
         ]
 
-        lines = [
+        head = (
             f"The user attached {len(attachments)} file(s): "
             + ", ".join(names[:3])
-        ]
+        )
 
         if images_delivered:
-            plural = "image is" if images_delivered == 1 else "images are"
-
-            lines.append(
-                f"{images_delivered} {plural} attached to this message as image "
-                "data - you can see them. Use whatever is relevant to the "
-                "question. If an image is blurry, irrelevant or unreadable, "
-                "say so plainly instead of guessing at its contents."
-            )
+            lines = [
+                head,
+                f"{images_delivered} of {images_expected} image(s) are attached "
+                "as image data you can see - use what is relevant to the "
+                "question. If an image is blurry or unreadable, say so plainly "
+                "instead of guessing at its contents.",
+                "Some files could NOT be shown to you. If the answer depends "
+                "on those, say you cannot see them and ask the user to "
+                "describe or paste the content instead - never guess at what "
+                "they show.",
+            ]
         elif images_expected:
-            lines.append(
+            lines = [
+                head,
                 "The image data could NOT be delivered to you in this request. "
                 "If the answer depends on what an image shows, say you cannot "
                 "see it and ask the user to describe it or paste the text "
-                "instead - never guess at the contents."
-            )
+                "instead - never guess at the contents.",
+            ]
         else:
-            lines.append(
+            lines = [
+                head,
                 "If the answer depends on what a file shows, say you cannot "
                 "view it with this provider and ask the user to paste the text "
-                "instead - never guess at the contents."
-            )
+                "instead - never guess at the contents.",
+            ]
 
         note = "\n".join(lines)
 
@@ -557,6 +575,7 @@ class AIEngine:
                     answer=failed_answer,
                     report=report,
                     freshness=route["freshness"],
+                    image_grounded=bool(images),
                 )
             ),
             images=images,
@@ -578,6 +597,7 @@ class AIEngine:
                 freshness=route["freshness"],
                 knowledge_rows=remembered,
                 allow_retry=False,
+                image_grounded=bool(images),
             )
 
             verification.needs_retry = False
@@ -593,6 +613,7 @@ class AIEngine:
             # No second retry: a bounded loop, or this becomes a cost sink.
             # With retry spent, the verifier's remaining lever is refusal.
             allow_retry=False,
+            image_grounded=bool(images),
         )
 
         verification.needs_retry = False

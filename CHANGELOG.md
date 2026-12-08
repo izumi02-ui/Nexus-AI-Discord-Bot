@@ -6,23 +6,33 @@
 
 ### 👁 Image understanding (vision)
 
-- Added real image understanding: attached images (message uploads, the new
-  `/ask image:` option, or `images` in the `/chat` API request) are downloaded,
-  downscaled when huge, and delivered to the model as actual image data - so a
-  vision-capable provider answers "what's in this screenshot?" from the pixels
-  instead of a filename.
+- Added real image understanding that works like any modern AI chat: attach an
+  image with your text and Nexus reads it and answers directly - "what's in
+  this screenshot?", "how much is this?", "solve this" - with a plain
+  conversational reply. No web detour, no "unverified" footer, no meta
+  commentary about attachments.
+- Attached images (message uploads, the new `/ask image:` option, or `images`
+  in the `/chat` API request) are downloaded, downscaled when huge, and
+  delivered to the model as actual image data - so a vision-capable provider
+  answers from the pixels instead of a filename.
 - Added `ai/images.py`: type-checked image detection, per-image size caps,
   Pillow downscaling of oversized screenshots, and data-URI encoding that every
   OpenAI-compatible provider accepts unchanged. Gemini and Claude convert the
   same parts to inline bytes and base64 image blocks.
+- Image questions are answered from the image: the router skips the web search
+  pipeline for them (web search cannot see the user's photo), and the verifier
+  treats the user's own image as first-hand evidence - figures read off a
+  screenshot are no longer audited against web sources or sent into the
+  search-retry/refusal machinery. Explicit "search for ..." wording still
+  overrides this.
 - Requests carrying images now require a provider with the `vision` capability -
   text-only providers are skipped rather than asked to guess, and a request
   whose vision providers all fail is retried once without the image so the user
   gets an honest "I could not see that" instead of an error.
-- The attachment note now reports what was and was not delivered: an image that
-  never arrived is declared missing, and the model must say so instead of
-  inventing a caption. Memory records that an image was part of the question
-  (never its pixels).
+- Honesty is preserved where it matters: an image that never arrived is
+  declared missing and the model must say so instead of inventing a caption;
+  fabricated links are still stripped from image answers. Memory records that
+  an image was part of the question (never its pixels).
 - New settings: `IMAGE_UNDERSTANDING`, `MAX_IMAGE_ATTACHMENTS`,
   `MAX_IMAGE_BYTES`, `IMAGE_MAX_DIMENSION` (see `.env.example`).
 

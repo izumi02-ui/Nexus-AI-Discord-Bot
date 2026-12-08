@@ -100,6 +100,10 @@ class Verification:
 
     refused: bool = False
 
+    #: the answer was grounded in user-attached image data: the pixels are
+    #: first-hand evidence, so web corroboration neither exists nor is needed
+    from_image: bool = False
+
     #: figures the answer asserted that no source contained
     unverified_figures: list[str] = field(default_factory=list)
 
@@ -114,6 +118,9 @@ class Verification:
             parts.append("verified")
         else:
             parts.append("unverified")
+
+        if self.from_image:
+            parts.append("from your image")
 
         parts.append(f"confidence {self.confidence:.2f}")
 
@@ -150,6 +157,7 @@ class AnswerVerifier:
         freshness: str | None = None,
         knowledge_rows: list | None = None,
         allow_retry: bool = True,
+        image_grounded: bool = False,
     ) -> Verification:
         from search.freshness import classify
 
@@ -164,6 +172,7 @@ class AnswerVerifier:
             )
             if results
             else 0.0,
+            from_image=bool(image_grounded),
         )
 
         if not verification.answer:
@@ -312,8 +321,13 @@ class AnswerVerifier:
         Numbers must come from somewhere.
 
         Only enforced for time-sensitive questions that did have evidence -
-        otherwise a poem with "3" in it gets audited.
+        otherwise a poem with "3" in it gets audited. Image-grounded answers
+        are exempt entirely: any figure may have been read off the user's own
+        screenshot, which no web source will ever contain.
         """
+        if verification.from_image:
+            return
+
         if not results or freshness not in {"instant", "short", "medium"}:
             return
 
@@ -380,6 +394,9 @@ class AnswerVerifier:
 
         verification.answer = " ".join(kept).strip() or verification.answer
 
+        if verification.from_image:
+            return
+
         if freshness in {"instant", "short"} or results:
             verification.needs_retry = True
 
@@ -401,6 +418,17 @@ class AnswerVerifier:
         a figure no evidence contains all demote the answer to unverified, and
         time-sensitive ones then get exactly one repair attempt.
         """
+        if verification.from_image:
+            # The user's own image is first-hand evidence: reading it is
+            # grounding, not guessing. No web source can corroborate what only
+            # the pixels say, so the retry/refusal machinery must not fire on
+            # it - that machinery is what made image answers look like
+            # failures.
+            verification.grounded = True
+            verification.confidence = max(verification.confidence, 0.8)
+
+            return
+
         min_sources = int(getattr(settings, "min_sources_for_grounding", 1) or 1)
 
         cross = dict(getattr(report, "cross", {}) or {})

@@ -286,16 +286,43 @@ def note_for(attachments, **kwargs):
     return engine._attachment_note(None, attachments, **kwargs)
 
 
-def test_attachment_note_reports_delivered_images():
-    note = note_for(
-        [{"url": "https://cdn.example/a.png", "filename": "a.png"}],
-        images_delivered=1,
-        images_expected=1,
+def test_attachment_note_is_silent_when_all_images_delivered():
+    """Delivered images speak for themselves - no meta commentary."""
+    assert (
+        note_for(
+            [{"url": "https://cdn.example/a.png", "filename": "a.png"}],
+            images_delivered=1,
+            images_expected=1,
+        )
+        is None
     )
 
-    assert "attached to this message as image data" in note
-    assert "instead of guessing at its contents" in note
-    assert "a.png" in note
+    assert (
+        note_for(
+            [
+                {"url": "https://cdn.example/a.png", "filename": "a.png"},
+                {"url": "https://cdn.example/b.png", "filename": "b.png"},
+            ],
+            images_delivered=2,
+            images_expected=2,
+        )
+        is None
+    )
+
+
+def test_attachment_note_partial_delivery_stays_honest():
+    note = note_for(
+        [
+            {"url": "https://cdn.example/a.png", "filename": "a.png"},
+            {"url": "https://cdn.example/b.png", "filename": "b.png"},
+        ],
+        images_delivered=1,
+        images_expected=2,
+    )
+
+    assert "1 of 2" in note
+    assert "NOT be shown" in note
+    assert "never guess at what they show" in note
 
 
 def test_attachment_note_is_honest_when_image_not_delivered():
@@ -450,12 +477,16 @@ def test_respond_delivers_image_end_to_end(monkeypatch):
     assert conversation_has_images(conversation)
     assert conversation[-1]["role"] == "user"
 
-    # The note is honest about delivery.
+    # Natural chat: the image question goes straight to the model, with no
+    # meta attachment note - the persona already knows images are visible.
+    assert outcome["type"] == "chat"
+    assert "attached image" in outcome["route"]["reason"]
+
     system_text = "\n".join(
         m["content"] for m in conversation if m["role"] == "system"
     )
-    assert "square.png" in system_text
-    assert "you can see them" in system_text
+    assert "could NOT be delivered" not in system_text
+    assert "arrive as image data you can see" in system_text
 
 
 # ==========================================
@@ -632,3 +663,111 @@ def test_gemini_build_contents_convert_images():
 
     assert isinstance(contents[-1].parts[0], types.Part)
     assert contents[-1].parts[0].text == "thanks"
+
+
+# ==========================================
+# Natural chat: image questions answer like ChatGPT
+# ==========================================
+
+
+def test_image_questions_answer_from_the_image_not_the_web():
+    from ai.request_router import request_router
+
+    for question in (
+        "what is in this image?",
+        "describe this screenshot",
+        "how much is this?",
+        "who won this match?",
+        "translate this to French",
+        "why is my code throwing this error?",
+    ):
+        decision = request_router.route(question, has_image=True)
+
+        assert decision["type"] == "chat", question
+        assert "attached image" in decision["reason"]
+
+
+def test_explicit_search_with_an_image_still_searches():
+    from ai.request_router import request_router
+
+    decision = request_router.route(
+        "search for the latest news about this",
+        has_image=True,
+    )
+
+    assert decision["type"] == "search"
+
+
+def test_search_mode_always_still_searches_with_images(monkeypatch):
+    from ai.request_router import request_router
+    from utils.settings import settings
+
+    monkeypatch.setattr(settings, "search_mode", "always")
+
+    decision = request_router.route("describe this screenshot", has_image=True)
+
+    assert decision["type"] == "search"
+
+
+def test_image_answer_numbers_are_not_audited():
+    """$42.50 may have been read off the user's own receipt."""
+    from ai.verifier import verifier
+
+    verification = verifier.verify(
+        query="how much is this?",
+        answer="The receipt shows a total of $42.50 including tax.",
+        freshness="instant",
+        image_grounded=True,
+    )
+
+    assert verification.grounded
+    assert verification.from_image
+    assert not verification.needs_retry
+    assert not verification.refused
+    assert not verification.unverified_figures
+    assert verification.footer() is None
+    assert "from your image" in verification.summary
+
+
+def test_image_answer_is_not_demoted_or_retried():
+    from ai.verifier import verifier
+
+    verification = verifier.verify(
+        query="who won this match?",
+        answer="The scoreboard shows Team Alpha won 3-1.",
+        freshness="instant",
+        image_grounded=True,
+    )
+
+    assert verification.grounded
+    assert not verification.needs_retry
+    assert not verification.refused
+    assert verification.confidence >= 0.8
+
+
+def test_image_answers_still_strip_fabricated_links():
+    from ai.verifier import verifier
+
+    verification = verifier.verify(
+        query="what does this diagram show?",
+        answer="A flowchart. See https://fake.example/doc for details.",
+        image_grounded=True,
+    )
+
+    assert "https://fake.example/doc" not in verification.answer
+    assert verification.removed_urls
+
+
+def test_plain_answers_keep_the_old_verification_behaviour():
+    """Without an image the accuracy pipeline is unchanged."""
+    from ai.verifier import verifier
+
+    verification = verifier.verify(
+        query="who won this match?",
+        answer="Team Alpha won 3-1.",
+        freshness="instant",
+        image_grounded=False,
+    )
+
+    assert not verification.grounded
+    assert verification.needs_retry

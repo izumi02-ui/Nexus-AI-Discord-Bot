@@ -61,7 +61,7 @@ Every message goes through the same seven steps:
 | **Providers** | OpenRouter, OpenAI, Gemini, Claude, Groq, DeepSeek, Mistral, Cohere, Ollama, LM Studio - capability-aware fallback with failure breakers (a rate-limited provider is cooled down, not swallowed silently) |
 | **Tools** | 23 evidence modules as separate files, each declaring its own TTL, keywords, required keys and health (14 usable with no keys) |
 | **Discord** | slash commands + prefix commands; natural no-mention DMs; server mentions and direct replies; idle presence; attachments recognised; per-user cooldowns; cog auto-loading; startup-safe `/health` endpoint for Render |
-| **Image understanding** | attached images (chat uploads, `/ask image:`, API `images`) are delivered as real image data to vision-capable providers (`capabilities.vision`); oversized screenshots are downscaled, non-vision providers are skipped, and when no image can be delivered Nexus says so instead of guessing |
+| **Image understanding** | images work like any AI chat: attach one with your text and Nexus reads it and answers directly (chat uploads, `/ask image:`, API `images`), as real image data for vision-capable providers (`capabilities.vision`); oversized screenshots are downscaled, non-vision providers are skipped, and when no image can be delivered Nexus says so instead of guessing |
 | **Music** | Lavalink v4 playback with 25 slash commands, queues, playlists, controls, seek, loop, filters, autoplay, per-guild state and automatic idle cleanup; YouTube/Spotify links are resolved by the media node |
 | **Live voice** | opt-in turn-based voice conversations: Discord PCM → Groq Whisper → the existing verified Nexus engine → Groq Orpheus female speech; bounded buffers, consent notice and no audio persistence |
 | **Rich responses** | ordinary conversation stays plain; substantial explanations and worked solutions use a plain introduction, focused embed and plain conclusion; retrieved HTTPS reference images appear only when a source supplies one; generated code uses fenced, copy-friendly embeds and attaches a complete file when it exceeds Discord's embed limit |
@@ -289,14 +289,15 @@ What happens with an attachment **today**:
 
 1. The router notices attachments and stops treating the message as a plain question.
 2. Links and pages are fetched by `web_scraper`; text files inside the upload directory are read by `file_reader` (`FILE_READER_ENABLED=true`, path-confined).
-3. **Images are understood.** Uploaded images (message attachments, `/ask image:...`, or `images` in the API request) are downloaded, downscaled when huge, and attached to the conversation as real image data - so a vision-capable provider (Gemini, OpenAI, Claude, an OpenRouter vision model, ...) answers "what's in this screenshot?" from the actual pixels. This works for up to `MAX_IMAGE_ATTACHMENTS` images per request (`IMAGE_UNDERSTANDING=false` turns it off).
+3. **Images work like any modern AI chat.** Attach an image with your text and Nexus reads it directly - "what's in this screenshot?", "how much is this?", "solve this", "translate this" are answered from the actual pixels, immediately, with a plain conversational reply. No web detour, no "unverified" footer, no meta commentary about attachments. Up to `MAX_IMAGE_ATTACHMENTS` images per request (`IMAGE_UNDERSTANDING=false` turns it off).
 
 Honesty guardrails around images, matching the rest of the pipeline:
 
+- your own image counts as first-hand evidence: the verifier lets image-grounded answers stand (figures read off a screenshot are not audited against web sources), while fabricated links in the reply are still stripped;
+- an image question is answered from the image - the web search pipeline is skipped (web search cannot see your photo), unless you explicitly say "search for ...";
 - a provider without the `vision` capability is never sent image data - requests route to one that can see, and non-vision providers are skipped rather than asked to guess;
 - when no image can be delivered (feature off, no vision provider, download failed), the prompt says so explicitly and the model must answer "I cannot see it" instead of inventing a caption;
-- if every vision provider fails mid-request, the question is retried once without the image data so the user still gets the honest "I could not see that";
-- the verifier's "never invent" rule covers image content too: an unread image yields "I could not read that", never a guess.
+- if every vision provider fails mid-request, the question is retried once without the image data so the user still gets the honest "I could not see that".
 
 Still missing per item below - each is scoped as a real change in [Planned features](#planned-features).
 

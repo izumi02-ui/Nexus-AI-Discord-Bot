@@ -108,6 +108,7 @@ class RequestRouter:
         message: str,
         *,
         has_attachment: bool = False,
+        has_image: bool = False,
     ) -> dict:
         text = (message or "").strip()
 
@@ -140,6 +141,29 @@ class RequestRouter:
 
         if mode == "never":
             decision.update(type="chat", reason="search disabled by config")
+
+            return decision
+
+        forced = bool(FORCE_SEARCH_RE.search(text)) or text.lower().startswith(
+            ("/search", "/ask", "/verify")
+        )
+
+        # ================================
+        # An image is its own evidence
+        # ================================
+        # "What's in this screenshot?" is answered from the pixels in front of
+        # the model, exactly like any modern AI assistant. Web search cannot
+        # see the user's photo, so routing an image question to the web would
+        # answer a different question than the one asked - slowly. Explicit
+        # search wording and SEARCH_MODE=always still override this.
+        if has_image and mode != "always" and not forced:
+            decision.update(
+                type="chat",
+                tools=[],
+                reason="image question answered from the attached image",
+                verification=False,
+                cacheable=False,
+            )
 
             return decision
 
@@ -186,9 +210,6 @@ class RequestRouter:
 
             return decision
 
-        forced = bool(FORCE_SEARCH_RE.search(text)) or text.lower().startswith(
-            ("/search", "/ask", "/verify")
-        )
         code_topic = bool(CODE_TOPIC_RE.search(text))
         code_generation = bool(CODE_GENERATION_RE.search(text))
 
