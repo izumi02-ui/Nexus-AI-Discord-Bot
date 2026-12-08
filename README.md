@@ -61,13 +61,14 @@ Every message goes through the same seven steps:
 | **Providers** | OpenRouter, OpenAI, Gemini, Claude, Groq, DeepSeek, Mistral, Cohere, Ollama, LM Studio - capability-aware fallback with failure breakers (a rate-limited provider is cooled down, not swallowed silently) |
 | **Tools** | 23 evidence modules as separate files, each declaring its own TTL, keywords, required keys and health (14 usable with no keys) |
 | **Discord** | slash commands + prefix commands; natural no-mention DMs; server mentions and direct replies; idle presence; attachments recognised; per-user cooldowns; cog auto-loading; startup-safe `/health` endpoint for Render |
+| **Image understanding** | attached images (chat uploads, `/ask image:`, API `images`) are delivered as real image data to vision-capable providers (`capabilities.vision`); oversized screenshots are downscaled, non-vision providers are skipped, and when no image can be delivered Nexus says so instead of guessing |
 | **Music** | Lavalink v4 playback with 25 slash commands, queues, playlists, controls, seek, loop, filters, autoplay, per-guild state and automatic idle cleanup; YouTube/Spotify links are resolved by the media node |
 | **Live voice** | opt-in turn-based voice conversations: Discord PCM → Groq Whisper → the existing verified Nexus engine → Groq Orpheus female speech; bounded buffers, consent notice and no audio persistence |
 | **Rich responses** | ordinary conversation stays plain; substantial explanations and worked solutions use a plain introduction, focused embed and plain conclusion; retrieved HTTPS reference images appear only when a source supplies one; generated code uses fenced, copy-friendly embeds and attaches a complete file when it exceeds Discord's embed limit |
 | **API** | FastAPI app mirroring the same pipeline (`/chat` `/search` `/research` `/memory` `/tools` `/models` `/health`), returning grounding metadata so a web client can show a "verified" badge too |
 | **Safety** | prompt-injection framing for all quoted content, fabricated-citation removal, path-confined file reads, `@everyone` neutralisation on output, code-fence-safe message splitting, AST-only calculator |
 
-Not shipped (placeholder tools the pipeline skips rather than trusts): image understanding, OCR, image generation. See [Planned features](#planned-features).
+Not shipped (placeholder tools the pipeline skips rather than trusts): OCR, image generation. See [Planned features](#planned-features).
 
 ---
 
@@ -256,7 +257,7 @@ privacy notes are in [`docs/MEDIA.md`](docs/MEDIA.md).
 
 ## Evidence sources
 
-Twenty-three tool modules in `tools/` - **14 answer with no keys at all**, and the two intentional placeholders (`ocr`, `vision`) are skipped rather than trusted. "Needs a key" is not a failure: Nexus says so, skips the source, and tells you which tools failed alongside the answer.
+Twenty-three tool modules in `tools/` - **14 answer with no keys at all**, and the two intentional placeholders (`ocr`, `vision`) are skipped rather than trusted. Image understanding itself is not a tool: it runs in the conversation pipeline (see [Files, images, PDFs and media](#files-images-pdfs-and-media)), and the `vision` stub exists only so the fake caption tool cannot creep back in. "Needs a key" is not a failure: Nexus says so, skips the source, and tells you which tools failed alongside the answer.
 
 | Source | Key | What it's for |
 |---|---|---|
@@ -278,7 +279,7 @@ Twenty-three tool modules in `tools/` - **14 answer with no keys at all**, and t
 | `spotify` / `youtube` | key | tracks, videos |
 | `translator` | - | optional self-hosted LibreTranslate, otherwise free MyMemory fallback |
 | `file_reader` | opt-in | plain-text files inside `data/uploads` only |
-| `ocr` / `vision` | - | **placeholders, `implemented = False`** - skipped by the pipeline, reported as unavailable |
+| `ocr` / `vision` | - | **tool placeholders, `implemented = False`** - skipped by the pipeline, reported as unavailable; image understanding lives in the conversation path, not here |
 
 ---
 
@@ -288,9 +289,16 @@ What happens with an attachment **today**:
 
 1. The router notices attachments and stops treating the message as a plain question.
 2. Links and pages are fetched by `web_scraper`; text files inside the upload directory are read by `file_reader` (`FILE_READER_ENABLED=true`, path-confined).
-3. Images are **not** described. If the active provider has no `vision` capability, Nexus says so and asks for the text instead of inventing a caption - the prompt states this rule and the verifier will not let an ungrounded image description stand as verified.
+3. **Images are understood.** Uploaded images (message attachments, `/ask image:...`, or `images` in the API request) are downloaded, downscaled when huge, and attached to the conversation as real image data - so a vision-capable provider (Gemini, OpenAI, Claude, an OpenRouter vision model, ...) answers "what's in this screenshot?" from the actual pixels. This works for up to `MAX_IMAGE_ATTACHMENTS` images per request (`IMAGE_UNDERSTANDING=false` turns it off).
 
-What it needs to become what you want it to be - each item below is scoped as a real change, in [Planned features](#planned-features).
+Honesty guardrails around images, matching the rest of the pipeline:
+
+- a provider without the `vision` capability is never sent image data - requests route to one that can see, and non-vision providers are skipped rather than asked to guess;
+- when no image can be delivered (feature off, no vision provider, download failed), the prompt says so explicitly and the model must answer "I cannot see it" instead of inventing a caption;
+- if every vision provider fails mid-request, the question is retried once without the image data so the user still gets the honest "I could not see that";
+- the verifier's "never invent" rule covers image content too: an unread image yields "I could not read that", never a guess.
+
+Still missing per item below - each is scoped as a real change in [Planned features](#planned-features).
 
 ---
 
@@ -326,6 +334,12 @@ MEMORY_LIMIT=20
 FILE_READER_ENABLED=false
 FILE_READER_ROOT=data/uploads
 
+# image understanding (needs a vision-capable provider)
+IMAGE_UNDERSTANDING=true       # deliver uploaded images to the model
+MAX_IMAGE_ATTACHMENTS=4        # images sent per request
+MAX_IMAGE_BYTES=8388608        # per-image cap; larger ones are downscaled first
+IMAGE_MAX_DIMENSION=1568       # longest edge kept for huge screenshots
+
 # discord
 DISCORD_TOKEN=...
 COMMAND_GUILD_ID=              # one guild = instant slash-command propagation
@@ -360,14 +374,14 @@ Full annotated list: [`.env.example`](.env.example). Reasoning per knob: [`docs/
 
 ## Planned features
 
-Ordered by accuracy/utility per unit of work. **None of these exist yet** - the tools marked "placeholder" above are the stubs they grow out of, and the pipeline already skips a stub instead of trusting it, which is why adding them is additive rather than a rewrite.
+Ordered by accuracy/utility per unit of work. **Items not yet shipped** - the tools marked "placeholder" above are the stubs they grow out of, and the pipeline already skips a stub instead of trusting it, which is why adding them is additive rather than a rewrite. (Image understanding, item 1, is done.)
 
-### 1. Image understanding (vision) — next up
+### 1. Image understanding (vision) — ✅ shipped
 
 - **User sees:** "what's in this screenshot?" answered with the UI text, the error, the chart's numbers - and which part is read vs inferred.
-- **How:** providers that support images get the bytes (`capabilities.vision`); `ai/engine.py` already passes attachments and refuses to guess when no vision provider is active. The missing piece is the multimodal message shape per provider.
+- **How:** attached images are downloaded and delivered as real image data on the user's message (`ai/images.py`); OpenAI-compatible providers accept the `image_url` parts directly, and the Gemini/Claude adapters convert them to inline bytes / base64 blocks. Providers without `capabilities.vision` are skipped for image requests, and a failed delivery degrades once to an honest "I could not see that".
 - **Depends on:** an existing key (OpenAI/Gemini/OpenRouter vision model). No new Python dependency.
-- **Guardrail:** the verifier's existing "cite only what the evidence contains" rule extends to image text - an unread image yields "I could not read that", never a caption.
+- **Guardrail:** the prompt states what was and was not delivered, and the verifier's existing "cite only what the evidence contains" rule extends to image text - an unread image yields "I could not read that", never a caption.
 
 ### 2. OCR fallback for text in images
 

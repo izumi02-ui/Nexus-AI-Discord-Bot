@@ -27,6 +27,11 @@ class ChatRequest(BaseModel):
 
     sources: bool = True
 
+    #: Optional image inputs: https URLs or base64 data URIs. They are
+    #: delivered to a vision-capable provider as real image data; when that
+    #: is not possible the answer says so instead of guessing.
+    images: list[str] | None = None
+
 
 class ChatResponse(BaseModel):
 
@@ -54,6 +59,7 @@ async def chat(request: ChatRequest):
             message=request.message,
             context_note=request.context_note,
             include_footer=False,
+            attachments=request.images,
         )
     except Exception as error:  # noqa: BLE001 - report it as a 502, not a stack trace
         raise HTTPException(

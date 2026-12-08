@@ -46,7 +46,15 @@ class ChatCommands(commands.Cog):
         description="Ask Nexus something, checking live sources when needed.",
     )
     @app_commands.describe(question="What do you want to know?")
-    async def ask(self, interaction: discord.Interaction, question: str):
+    @app_commands.describe(
+        image="Optional image to understand (screenshot, photo, chart, ...)"
+    )
+    async def ask(
+        self,
+        interaction: discord.Interaction,
+        question: str,
+        image: discord.Attachment | None = None,
+    ):
         await interaction.response.defer(
             thinking=True,
             ephemeral=getattr(interaction, "guild", None) is None,
@@ -65,6 +73,16 @@ class ChatCommands(commands.Cog):
             outcome = await engine.respond(
                 user_id=interaction.user.id,
                 message=question,
+                attachments=[
+                    {
+                        "url": image.url,
+                        "filename": image.filename,
+                        "content_type": image.content_type,
+                        "size": image.size,
+                    }
+                ]
+                if image is not None
+                else None,
             )
         except Exception as error:  # noqa: BLE001 - surface it, do not go silent
             logger.exception("/ask failed")

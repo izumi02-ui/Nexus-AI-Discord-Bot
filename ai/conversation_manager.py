@@ -16,6 +16,7 @@ forget what it was just told.
 
 from ai.message import (
     system,
+    text_of,
     user,
 )
 
@@ -56,6 +57,7 @@ class ConversationManager:
         context_note: str | None = None,
         retry_instruction: str | None = None,
         include_memory: bool = True,
+        images: list | None = None,
     ) -> list:
         """
         Build the complete AI conversation.
@@ -111,7 +113,9 @@ class ConversationManager:
         if include_memory:
             conversation += self._memory(user_id)
 
-        conversation.append(user(message))
+        # The images ride on the user's own message: a provider that can see
+        # gets the real bytes, one that cannot is never sent them.
+        conversation.append(user(message, images=images))
 
         return self._fit(conversation, blocks)
 
@@ -268,9 +272,11 @@ Do not mention that this person is a special user.
         """
         Enforce the character budget by dropping whole blocks, least important
         first (notes, then user facts, then evidence). The persona and the
-        question itself are never dropped.
+        question itself are never dropped. Image parts count as zero text:
+        their size is bounded in ai/images.py, and truncating the words around
+        an image would only make it harder to answer about.
         """
-        total = sum(len(entry.get("content") or "") for entry in conversation)
+        total = sum(len(text_of(entry.get("content"))) for entry in conversation)
 
         if total <= CHAR_BUDGET:
             return conversation
@@ -308,7 +314,7 @@ Do not mention that this person is a special user.
             while overflow > 0 and len(conversation) > 3:
                 removed = conversation.pop(1)
 
-                overflow -= len(removed.get("content") or "")
+                overflow -= len(text_of(removed.get("content")))
 
         return conversation
 
@@ -319,7 +325,9 @@ Do not mention that this person is a special user.
     def preview(self, conversation: list) -> dict:
         return {
             "blocks": len(conversation),
-            "characters": sum(len(entry.get("content") or "") for entry in conversation),
+            "characters": sum(
+                len(text_of(entry.get("content"))) for entry in conversation
+            ),
             "roles": [entry.get("role") for entry in conversation],
         }
 

@@ -38,11 +38,12 @@ not by how interesting it is.
 Detailed version of this list, with dependencies and guardrails per item, lives in
 the README's [Planned features](../README.md#planned-features) section.
 
-- [ ] **Image understanding.** The router detects attachments and the engine
-      passes them through with an explicit "you cannot see this" guard, but no
-      provider currently receives the image. Wire `ai/providers/*` vision calls
-      where the provider supports it, and route screenshots through the OCR tool
-      where it does not.
+- [x] **Image understanding.** Attached images are downloaded, bounded and
+      delivered as real image data on the user's message (`ai/images.py`);
+      OpenAI-compatible providers take the `image_url` parts directly, the
+      Gemini and Claude adapters convert them, non-vision providers are
+      skipped, and undeliverable images are declared as missing so the model
+      says "I cannot see it" instead of guessing.
 - [ ] **Follow-up questions.** When evidence is thin, Nexus should ask one
       clarifying question instead of answering partially. Cheap, and it removes
       a whole class of "confidently vague" replies.

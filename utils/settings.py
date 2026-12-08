@@ -76,6 +76,10 @@ from config import (
     RUNTIME_FACTS_INTERVAL,
     FILE_READER_ROOT,
     FILE_READER_ENABLED,
+    IMAGE_UNDERSTANDING,
+    MAX_IMAGE_ATTACHMENTS,
+    MAX_IMAGE_BYTES,
+    IMAGE_MAX_DIMENSION,
     MUSIC_ENABLED,
     LAVALINK_URI,
     LAVALINK_PASSWORD,
@@ -171,6 +175,12 @@ class Settings:
         self.libretranslate_url = LIBRETRANSLATE_URL
         self.file_reader_root = FILE_READER_ROOT
         self.file_reader_enabled = FILE_READER_ENABLED
+
+        # Image understanding
+        self.image_understanding = IMAGE_UNDERSTANDING
+        self.max_image_attachments = MAX_IMAGE_ATTACHMENTS
+        self.max_image_bytes = MAX_IMAGE_BYTES
+        self.image_max_dimension = IMAGE_MAX_DIMENSION
 
         # Discord voice and music
         self.music_enabled = MUSIC_ENABLED

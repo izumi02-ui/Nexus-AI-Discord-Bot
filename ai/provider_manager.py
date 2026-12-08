@@ -280,13 +280,23 @@ class ProviderManager:
         Returns the text together with the provider/model that produced it so
         the engine, the API and /status can all show where an answer came
         from.
+
+        A requested ``capability`` is a requirement, not a preference: image
+        parts sent to a text-only provider produce an API error, not an
+        answer, so providers without it are skipped instead of tried.
         """
         if not self.providers:
             raise RuntimeError("No AI providers are configured.")
 
         last_error = None
+        skipped = 0
 
         for provider in self._candidates(capability=capability):
+            if capability and not provider.supports(capability):
+                skipped += 1
+
+                continue
+
             key = provider_key(provider)
 
             breaker = self.breakers.setdefault(key, ProviderBreaker())
@@ -336,6 +346,12 @@ class ProviderManager:
                     provider.name,
                     str(error)[:200],
                 )
+
+        if last_error is None and skipped:
+            raise RuntimeError(
+                f"No configured provider supports '{capability}' "
+                "for this request."
+            )
 
         raise RuntimeError(
             "All providers failed. "

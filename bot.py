@@ -35,6 +35,7 @@ from config import (
 )
 
 from ai.engine import engine
+from ai.images import image_attachments
 from ai.provider_manager import provider_manager
 
 from core.updater import updater
@@ -262,15 +263,23 @@ async def start_health_server():
 # Messages
 # ============================================
 
-def attachments_of(message: discord.Message) -> list[str]:
+def attachments_of(message: discord.Message) -> list[dict]:
     """
-    URLs for anything the user attached.
+    Metadata for anything the user attached.
 
-    Images go to the model as context it may not be able to view (the engine
-    says so explicitly); pages and files are worth scraping, so they are
-    included either way.
+    Images are delivered to the model as real image data (see ai/images.py)
+    whenever a vision-capable provider is active; pages and files remain
+    worth scraping, so they are included either way.
     """
-    return [attachment.url for attachment in message.attachments[:3]]
+    return [
+        {
+            "url": attachment.url,
+            "filename": attachment.filename,
+            "content_type": attachment.content_type,
+            "size": attachment.size,
+        }
+        for attachment in message.attachments[:6]
+    ]
 
 
 async def answer_for(message: discord.Message, text: str) -> dict:
@@ -339,7 +348,11 @@ async def on_message(message: discord.Message):
 
                 return
 
-            user_message = "What is in this file?"
+            user_message = (
+                "What is in this image?"
+                if image_attachments(attachments_of(message))
+                else "What is in this file?"
+            )
 
         if not cooldown.allow("ask", message.author.id):
             await message.reply(

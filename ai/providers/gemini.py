@@ -80,15 +80,31 @@ class GeminiProvider(BaseProvider):
         conversation: List[Dict],
     ) -> str:
 
-        prompt = self._build_prompt(
-            conversation
-        )
+        if any(isinstance(message.get("content"), list) for message in conversation):
+            system, contents = self._build_contents(conversation)
 
-        response = await asyncio.to_thread(
-            self.client.models.generate_content,
-            model=self.model,
-            contents=prompt,
-        )
+            config = (
+                types.GenerateContentConfig(system_instruction=system)
+                if system
+                else None
+            )
+
+            response = await asyncio.to_thread(
+                self.client.models.generate_content,
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
+        else:
+            prompt = self._build_prompt(
+                conversation
+            )
+
+            response = await asyncio.to_thread(
+                self.client.models.generate_content,
+                model=self.model,
+                contents=prompt,
+            )
 
         logger.info(
             f"{self.name} replied to {user_id}"
@@ -134,3 +150,71 @@ class GeminiProvider(BaseProvider):
             for message in conversation
 
         )
+
+    def _build_contents(
+        self,
+        conversation: List[Dict],
+    ):
+        """
+        Multimodal request: (system instruction, typed contents).
+
+        Text parts become Part.from_text, image parts (OpenAI-style
+        ``image_url`` data URIs) become inline bytes. System turns are lifted
+        into the system instruction, which is how Gemini expects them.
+        """
+        from ai.images import parse_data_uri
+        from ai.message import text_of
+
+        system_parts = []
+        contents = []
+
+        for message in conversation:
+            role = message.get("role")
+            content = message.get("content")
+
+            if role == "system":
+                system_parts.append(text_of(content))
+
+                continue
+
+            parts = []
+
+            if isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+
+                    if part.get("type") == "text":
+                        parts.append(
+                            types.Part.from_text(text=part.get("text") or "")
+                        )
+
+                    elif part.get("type") == "image_url":
+                        uri = (part.get("image_url") or {}).get("url") or ""
+                        parsed = parse_data_uri(uri)
+
+                        if parsed is not None:
+                            mime, data = parsed
+
+                            parts.append(
+                                types.Part.from_bytes(
+                                    data=data,
+                                    mime_type=mime,
+                                )
+                            )
+            else:
+                parts.append(types.Part.from_text(text=content or ""))
+
+            if not parts:
+                parts.append(types.Part.from_text(text=""))
+
+            contents.append(
+                types.Content(
+                    role="model" if role == "assistant" else "user",
+                    parts=parts,
+                )
+            )
+
+        system = "\n\n".join(part for part in system_parts if part) or None
+
+        return system, contents

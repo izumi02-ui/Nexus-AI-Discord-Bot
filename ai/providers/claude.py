@@ -8,11 +8,62 @@ from typing import Dict, List
 
 from anthropic import AsyncAnthropic
 
+from ai.message import text_of
 from ai.provider_capabilities import ProviderCapabilities
 from ai.providers.base import BaseProvider
 
 from utils.logger import logger
 from utils.settings import settings
+
+
+def content_blocks(content):
+    """
+    Turn one message content into Anthropic content blocks.
+
+    Plain strings pass through untouched. Multimodal parts (the OpenAI-style
+    shape used across Nexus) become text blocks and base64 image blocks;
+    image sources that are not self-contained data URIs are dropped - a block
+    the API cannot read is worse than none, because the model would answer as
+    if it had seen something.
+    """
+    if not isinstance(content, list):
+        return content
+
+    from ai.images import parse_data_uri
+
+    blocks = []
+
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+
+        if part.get("type") == "text":
+            text = part.get("text") or ""
+
+            if text:
+                blocks.append({"type": "text", "text": text})
+
+        elif part.get("type") == "image_url":
+            uri = (part.get("image_url") or {}).get("url") or ""
+            parsed = parse_data_uri(uri)
+
+            if parsed is not None:
+                import base64
+
+                mime, data = parsed
+
+                blocks.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": mime,
+                            "data": base64.b64encode(data).decode("ascii"),
+                        },
+                    }
+                )
+
+    return blocks or ""
 
 
 class ClaudeProvider(BaseProvider):
@@ -83,7 +134,7 @@ class ClaudeProvider(BaseProvider):
 
             if message["role"] == "system":
 
-                system += message["content"] + "\n"
+                system += text_of(message["content"]) + "\n"
 
             else:
 
@@ -91,7 +142,7 @@ class ClaudeProvider(BaseProvider):
 
                     "role": message["role"],
 
-                    "content": message["content"],
+                    "content": content_blocks(message["content"]),
 
                 })
 

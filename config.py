@@ -357,6 +357,35 @@ FILE_READER_ENABLED = _flag("FILE_READER_ENABLED", "false")
 
 
 # ==========================================
+# Image Understanding
+# ==========================================
+
+#: Attach image uploads to the conversation for vision-capable providers.
+#: When off (or when no provider can see), Nexus says it cannot view the
+#: image instead of guessing - it never fakes a caption.
+IMAGE_UNDERSTANDING = _flag("IMAGE_UNDERSTANDING", "true")
+
+#: How many attached images are sent per request.
+MAX_IMAGE_ATTACHMENTS = max(
+    1,
+    min(10, int(os.getenv("MAX_IMAGE_ATTACHMENTS", "4"))),
+)
+
+#: Per-image download/encode cap. Oversized images are downscaled first and
+#: dropped only when they are still unreasonable.
+MAX_IMAGE_BYTES = max(
+    256_000,
+    min(25_000_000, int(os.getenv("MAX_IMAGE_BYTES", str(8 * 1024 * 1024)))),
+)
+
+#: Longest edge kept when a huge screenshot is downscaled for the model.
+IMAGE_MAX_DIMENSION = max(
+    256,
+    min(4096, int(os.getenv("IMAGE_MAX_DIMENSION", "1568"))),
+)
+
+
+# ==========================================
 # Self-Update
 # ==========================================
 

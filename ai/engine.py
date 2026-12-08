@@ -22,7 +22,13 @@ import time
 from collections import OrderedDict
 
 from ai.conversation_manager import conversation_manager
+from ai.images import (
+    image_attachments,
+    load_images,
+    normalize_attachment,
+)
 from ai.memory_extractor import memory_extractor
+from ai.message import strip_images
 from ai.provider_manager import provider_manager
 from ai.request_router import request_router
 from ai.verifier import verifier
@@ -101,7 +107,7 @@ class AIEngine:
         *,
         context_note: str | None = None,
         include_footer: bool = True,
-        attachments: list[str] | None = None,
+        attachments: list | None = None,
         has_attachment: bool | None = None,
     ) -> dict:
         """
@@ -109,6 +115,11 @@ class AIEngine:
 
         The metadata is what makes /sources, the API and the tests able to see
         *why* an answer looks the way it does.
+
+        ``attachments`` accepts URL strings or metadata dicts (url, filename,
+        content_type, size). Images among them are downloaded and attached to
+        the conversation as real image parts when a vision-capable provider is
+        active - see ai/images.py.
         """
         started = time.monotonic()
 
@@ -118,13 +129,33 @@ class AIEngine:
 
         logger.info("Processing request from %s", user_id)
 
-        attachments = [url for url in (attachments or []) if url]
+        attachments = [
+            entry
+            for entry in (normalize_attachment(item) for item in (attachments or []))
+            if entry is not None
+        ]
 
         if has_attachment is None:
             has_attachment = bool(attachments)
 
+        # An image with no words still deserves a real answer, not a
+        # small-talk reply: say what the question is.
+        if not message and attachments:
+            message = (
+                "What is in this image?"
+                if image_attachments(attachments)
+                else "What is in this file?"
+            )
+
+        images, images_expected = await self._load_images(attachments)
+
         if attachments:
-            context_note = self._attachment_note(context_note, attachments)
+            context_note = self._attachment_note(
+                context_note,
+                attachments,
+                images_delivered=len(images),
+                images_expected=images_expected,
+            )
 
         route = request_router.route(
             message,
@@ -187,11 +218,13 @@ class AIEngine:
             report=report,
             remembered=remembered,
             context_note=context_note,
+            images=images or None,
         )
 
-        response = await self.provider.ask(
-            user_id=user_id,
-            conversation=conversation,
+        response = await self._answer(
+            user_id,
+            conversation,
+            vision=bool(images),
         )
 
         verification = verifier.verify(
@@ -218,6 +251,7 @@ class AIEngine:
                 report=report,
                 remembered=remembered,
                 failed_answer=verification.answer,
+                images=images or None,
             )
 
         if verification.grounded:
@@ -229,7 +263,14 @@ class AIEngine:
         # ==========================
         # Learn
         # ==========================
-        self._persist(user_id, message, verification.answer, report, verification)
+        self._persist(
+            user_id,
+            message,
+            verification.answer,
+            report,
+            verification,
+            attachments=attachments,
+        )
 
         # ==========================
         # Format
@@ -278,7 +319,74 @@ class AIEngine:
     # Evidence
     # ==========================================
 
-    def _attachment_note(self, context_note, attachments: list[str]) -> str:
+    async def _load_images(self, attachments: list) -> tuple[list, int]:
+        """
+        Fetch the attached images for the conversation.
+
+        Returns the delivered image payloads and how many images were
+        expected, so the model can be told when one never arrived. Loading is
+        skipped entirely (expected = 0) when the feature is disabled or no
+        provider can see images - downloading bytes nobody will receive only
+        slows the reply down.
+        """
+        refs = image_attachments(attachments)
+
+        if not refs:
+            return [], 0
+
+        if not getattr(settings, "image_understanding", True):
+            logger.info("Image understanding disabled; %d image(s) skipped.", len(refs))
+
+            return [], len(refs)
+
+        if provider_manager.provider_supporting("vision") is None:
+            logger.info("No vision-capable provider; %d image(s) skipped.", len(refs))
+
+            return [], len(refs)
+
+        images = await load_images(refs)
+
+        return images, len(refs)
+
+    async def _answer(self, user_id: int, conversation: list, *, vision: bool) -> str:
+        """
+        One provider call, with fallbacks.
+
+        A vision request (``vision=True``) is routed to providers that can
+        actually see. If every one of them fails - a free model chain with no
+        vision route, a provider outage - the same question is asked once
+        more without the image data, so the user gets an honest "I could not
+        see that" instead of a dead end.
+        """
+        try:
+            return await self.provider.ask(
+                user_id=user_id,
+                conversation=conversation,
+                capability="vision" if vision else None,
+            )
+
+        except Exception:  # noqa: BLE001 - the retry below decides what surfaces
+            if not vision:
+                raise
+
+            logger.warning(
+                "Vision request failed; retrying without image data.",
+            )
+
+            return await self.provider.ask(
+                user_id=user_id,
+                conversation=strip_images(conversation),
+                capability=None,
+            )
+
+    def _attachment_note(
+        self,
+        context_note,
+        attachments: list,
+        *,
+        images_delivered: int = 0,
+        images_expected: int = 0,
+    ) -> str:
         """
         Tell the model what was attached, and whether it can actually see it.
 
@@ -286,22 +394,37 @@ class AIEngine:
         an image will still describe its contents confidently if nothing says
         otherwise.
         """
-        vision = provider_manager.provider_supporting("vision") is not None
+        names = [
+            str(entry.get("filename") or entry.get("url") or "?")
+            for entry in attachments
+        ]
 
         lines = [
             f"The user attached {len(attachments)} file(s): "
-            + ", ".join(attachments[:3])
+            + ", ".join(names[:3])
         ]
 
-        if vision:
+        if images_delivered:
+            plural = "image is" if images_delivered == 1 else "images are"
+
             lines.append(
-                "You can view these files; use whatever is relevant to the question."
+                f"{images_delivered} {plural} attached to this message as image "
+                "data - you can see them. Use whatever is relevant to the "
+                "question. If an image is blurry, irrelevant or unreadable, "
+                "say so plainly instead of guessing at its contents."
+            )
+        elif images_expected:
+            lines.append(
+                "The image data could NOT be delivered to you in this request. "
+                "If the answer depends on what an image shows, say you cannot "
+                "see it and ask the user to describe it or paste the text "
+                "instead - never guess at the contents."
             )
         else:
             lines.append(
-                "If the answer depends on what an image shows, say you cannot see "
-                "it with this provider and ask the user to paste the text instead - "
-                "never guess at the contents."
+                "If the answer depends on what a file shows, say you cannot "
+                "view it with this provider and ask the user to paste the text "
+                "instead - never guess at the contents."
             )
 
         note = "\n".join(lines)
@@ -379,6 +502,7 @@ class AIEngine:
         report,
         remembered,
         failed_answer,
+        images=None,
     ):
         """
         One repair pass.
@@ -435,12 +559,14 @@ class AIEngine:
                     freshness=route["freshness"],
                 )
             ),
+            images=images,
         )
 
         try:
-            response = await provider_manager.ask(
-                user_id=user_id,
-                conversation=conversation,
+            response = await self._answer(
+                user_id,
+                conversation,
+                vision=bool(images),
             )
         except Exception as error:  # noqa: BLE001 - keep the first answer
             logger.warning("Repair answer failed, keeping original: %s", error)
@@ -479,12 +605,20 @@ class AIEngine:
     # Persistence
     # ==========================================
 
-    def _persist(self, user_id, message, answer, report, verification) -> None:
+    def _persist(
+        self,
+        user_id,
+        message,
+        answer,
+        report,
+        verification,
+        attachments=None,
+    ) -> None:
         try:
             add_message(
                 user_id=user_id,
                 role="user",
-                content=message[:MAX_EXCHANGE_CHARS],
+                content=self._memory_note(message, attachments),
             )
 
             add_message(
@@ -512,6 +646,24 @@ class AIEngine:
 
         except Exception as error:  # noqa: BLE001
             logger.debug("Topic tracking failed: %s", error)
+
+    def _memory_note(self, message: str, attachments=None) -> str:
+        """
+        What goes into long-term memory for this exchange.
+
+        Image contents are not stored (memory is text, and pixels are not a
+        fact), but the fact that an image was part of the question is - so a
+        later "what did that picture show?" has something to refer to.
+        """
+        names = [
+            str(entry.get("filename") or entry.get("url") or "image")
+            for entry in image_attachments(attachments or [])
+        ]
+
+        if names:
+            message = f"{message} [attached image(s): {', '.join(names[:4])}]"
+
+        return message[:MAX_EXCHANGE_CHARS]
 
     # ==========================================
     # Presentation
