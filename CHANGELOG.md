@@ -66,6 +66,10 @@
 
 ### 🐛 Fixed
 
+- Removed the persona's "Respect Gate": Nexy no longer refuses requests until
+  the user types "sorry" or spams "attitude check failed, try sorry." Rude
+  users still get roasted (that stays), but help is never withheld behind an
+  apology demand.
 - Spotify and YouTube search now remove request wording around a title without
   deleting title words, so requests such as “give me Love Me song link” query
   the APIs for `Love Me` instead of the whole sentence.
